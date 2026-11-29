@@ -403,6 +403,52 @@ internal static class CoverageExpansionTests
         // A pid that owns nothing must come back empty rather than throw.
         Equal(0, ListeningPortTable.ForProcess(uint.MaxValue).Count);
 
+        // A listener on IPv6 loopback alone is not reachable at 127.0.0.1, where every request
+        // goes, so its port is not this process's: whoever holds 127.0.0.1 on that number would
+        // be sent the token instead.
+        try
+        {
+            using var ipv6 = new System.Net.Sockets.TcpListener(System.Net.IPAddress.IPv6Loopback, 0);
+            ipv6.Start();
+            var ipv6Port = (ushort)((System.Net.IPEndPoint)ipv6.LocalEndpoint).Port;
+            False(ListeningPortTable.ForProcess((uint)Environment.ProcessId).Contains(ipv6Port));
+            ipv6.Stop();
+        }
+        catch (System.Net.Sockets.SocketException)
+        {
+            // A machine without IPv6 has nothing to tell apart.
+        }
+
+        // The same rule on a made-up table: address and port together, not the port number alone.
+        const uint loopback = ListeningPortTable.LoopbackAddress;
+        const uint any = ListeningPortTable.AnyAddress;
+        const uint lan = 0x0A01A8C0;
+        var table = new ListeningPortTable.Listener[]
+        {
+            new(loopback, 5001, 42),
+            new(loopback, 5001, 42),
+            new(any, 5002, 42),
+            new(any, 5003, 42),
+            new(loopback, 5003, 99),
+            new(loopback, 5004, 42),
+            new(any, 5004, 99),
+            new(any, 5005, 42),
+            new(any, 5005, 99),
+            new(loopback, 5006, 42),
+            new(loopback, 5006, 99),
+            new(lan, 5007, 42),
+            new(loopback, 0, 42),
+            new(any, 5008, 42),
+            new(lan, 5008, 99),
+        };
+        // Its own loopback listeners once each; one on every address while nobody else is on
+        // 127.0.0.1 or shares it; never a port another process holds on 127.0.0.1, and never one
+        // it listens to on some other address only.
+        Equal("5001|5002|5004|5008", string.Join('|', ListeningPortTable.LoopbackPorts(table, 42)));
+        Equal("5003", string.Join('|', ListeningPortTable.LoopbackPorts(table, 99)));
+        Equal(0, ListeningPortTable.LoopbackPorts(table, 7).Count);
+        Equal(0, ListeningPortTable.LoopbackPorts(Array.Empty<ListeningPortTable.Listener>(), 42).Count);
+
         // Discovery has to hold up whether or not a language server happens to be running on
         // the machine running the suite, so this asserts the shape rather than the population.
         var live = GeminiUsageClient.ProcessInfo.FindLiveLanguageServers();
@@ -3441,6 +3487,14 @@ internal static class CoverageExpansionTests
                 """{"t":"2026-01-01T00:00:00Z"}""",
                 $$"""{"t":"{{now.AddMinutes(-1):O}}","p":"codex","m":"Session:5-hour","u":150}""",
                 $$"""{"t":"{{now.AddMinutes(-2):O}}","p":"codex","m":"Session:5-hour","u":-20}""",
+                // A value of the wrong kind is a line to skip, never an exception: the typed readers
+                // throw on one, and the history is read while the app starts.
+                """{"t":1,"p":"codex","m":"Session:5-hour","u":5}""",
+                $$"""{"t":"{{now:O}}","p":2,"m":"Session:5-hour","u":5}""",
+                $$"""{"t":"{{now:O}}","p":"codex","m":["Session:5-hour"],"u":5}""",
+                $$"""{"t":"{{now:O}}","p":"codex","m":null,"u":5}""",
+                $$"""{"t":"{{now:O}}","p":"codex","m":"Session:5-hour","u":"5"}""",
+                "[]",
             });
         var history = UsageHistoryStore.Load(TimeSpan.FromHours(1));
         Equal(2, history.Count);
@@ -3467,6 +3521,32 @@ internal static class CoverageExpansionTests
         Equal(0, SnapshotCache.Load().Count);
         File.WriteAllText(AppPaths.SnapshotCacheFile, "null");
         Equal(0, SnapshotCache.Load().Count);
+
+        // The file is plain JSON, so a reading can lack anything the types promise. Only whole
+        // readings come back; the rest used to fail later, in the code that draws them.
+        var fetched = DateTimeOffset.Now.ToString("O", System.Globalization.CultureInfo.InvariantCulture);
+        File.WriteAllText(
+            AppPaths.SnapshotCacheFile,
+            $$"""
+            [
+              null,
+              {"Plan":"Pro","Metrics":[],"FetchedAt":"{{fetched}}","ProviderId":null,"ProviderName":"Codex"},
+              {"Plan":"Pro","Metrics":[],"FetchedAt":"{{fetched}}","ProviderId":"","ProviderName":"Codex"},
+              {"Plan":"Pro","FetchedAt":"{{fetched}}","ProviderId":"claude","ProviderName":"Claude Code"},
+              {"Plan":"Pro","Metrics":null,"FetchedAt":"{{fetched}}","ProviderId":"claude","ProviderName":"Claude Code"},
+              {"Plan":null,"Metrics":[],"FetchedAt":"{{fetched}}","ProviderId":"claude","ProviderName":"Claude Code"},
+              {"Plan":"Pro","Metrics":[],"FetchedAt":"{{fetched}}","ProviderId":"claude","ProviderName":null},
+              {"Plan":"Pro","Metrics":[null],"FetchedAt":"{{fetched}}","ProviderId":"claude","ProviderName":"Claude Code"},
+              {"Plan":"Pro","Metrics":[{"Name":null,"Kind":"Session","UsedPercent":5}],"FetchedAt":"{{fetched}}","ProviderId":"claude","ProviderName":"Claude Code"},
+              {"Plan":"Pro","Metrics":[{"Name":"5-hour","Kind":99,"UsedPercent":5}],"FetchedAt":"{{fetched}}","ProviderId":"claude","ProviderName":"Claude Code"},
+              {"Plan":"Pro","Metrics":[{"Name":"5-hour","Kind":"Session","UsedPercent":5}],"FetchedAt":"{{fetched}}","ProviderId":"gemini","ProviderName":"Google Gemini"}
+            ]
+            """);
+        Equal("gemini", string.Join('|', SnapshotCache.Load().Select(snapshot => snapshot.ProviderId)));
+        using (var service = new UsageRefreshService(new IUsageClient[] { new GeminiUsageClient() }, new AppSettings { IsEphemeral = true }))
+        {
+            Equal(5, service.AllStatuses.Single().Snapshot!.Metrics.Single().UsedPercent);
+        }
         SnapshotCache.Save(new[]
         {
             Snapshot("old", "Old", 20, DateTimeOffset.Now.AddDays(-3)),

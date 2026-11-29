@@ -107,7 +107,7 @@ Open **UsageAI: Open Settings** to personalize the extension. The settings are i
   highest-used Session, Rolling, and Monthly limit. It does not change Status Bar readings.
 - The foreground and background refresh intervals control how often readings update while the dashboard is open or hidden.
 
-For GitHub Copilot, **Enable GitHub CLI Fallback** lets UsageAI run `gh auth token` only when it cannot use a supported local credential file. This option is off by default.
+For GitHub Copilot, **Enable GitHub CLI Fallback** lets UsageAI run `gh auth token` only when it cannot use a supported local credential file. This option is off by default, and like the provider list it is a setting of your own: a value in a workspace's `.vscode/settings.json` is ignored, so opening a repository cannot turn it on.
 
 ## Multiple accounts
 

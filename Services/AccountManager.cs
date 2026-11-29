@@ -530,7 +530,13 @@ internal sealed class AccountManager
     /// Works out again which accounts repeat a person already shown. The default login comes first,
     /// then the provider's accounts in order; the first folder of a person is shown and the rest are
     /// duplicates. A duplicate is never read, so its folder's identity is read again here: when the
-    /// account it repeated is removed or signs in to someone else, it is shown again.
+    /// account it repeated is removed or signs in to someone else, it stops being one.
+    /// <para>
+    /// A found folder that stops being a duplicate waits for Show / Ignore before it is read, like
+    /// any other found folder: it may never have been asked about, because a repeat has nothing to
+    /// answer. And an account still waiting for its answer is never the one another repeats, or
+    /// two unanswered folders of one made-up person would leave the second with no question at all.
+    /// </para>
     /// Returns true when anything changed.
     /// </summary>
     public bool RecheckDuplicates()
@@ -546,7 +552,9 @@ internal sealed class AccountManager
 
             foreach (var account in _settings.Accounts
                          .Where(account => !account.IsDefault && account.ProviderId.Equals(providerId, StringComparison.OrdinalIgnoreCase))
-                         .OrderBy(account => account.Order)
+                         // Answered accounts first, so one still waiting repeats them and never the reverse.
+                         .OrderBy(account => account.Pending)
+                         .ThenBy(account => account.Order)
                          .ToArray())
             {
                 if (account.DuplicateOf is not null && account.Path is { } path &&
@@ -558,7 +566,11 @@ internal sealed class AccountManager
                 }
 
                 string? duplicateOf = null;
-                if (account.Identity is { } hash && !seen.TryGetValue(hash, out duplicateOf))
+                var repeats = account.Identity is { } known && seen.TryGetValue(known, out duplicateOf);
+                // A found folder that has just stopped repeating someone waits for its answer
+                // before anything else can repeat it.
+                var waits = !repeats && account.DuplicateOf is not null && WaitsForAnswer(account);
+                if (!repeats && !waits && !account.Pending && account.Identity is { } hash)
                 {
                     seen[hash] = account.DisplayLabel;
                 }
@@ -575,6 +587,14 @@ internal sealed class AccountManager
                     account.Pending = false;
                     _notices.RemoveAll(notice => account.UnitKey.Equals(notice.UnitKey, StringComparison.OrdinalIgnoreCase));
                 }
+                else if (waits)
+                {
+                    account.Pending = true;
+                    _notices.RemoveAll(notice =>
+                        notice.Kind == AccountNoticeKind.NewAccount &&
+                        account.UnitKey.Equals(notice.UnitKey, StringComparison.OrdinalIgnoreCase));
+                    _notices.Add(NewAccountNotice(account));
+                }
 
                 changed = true;
             }
@@ -582,6 +602,15 @@ internal sealed class AccountManager
 
         return changed;
     }
+
+    /// <summary>
+    /// Whether an account that has just stopped repeating another must be asked about before it is
+    /// read. Only a folder the scan found: one the user added or created is theirs by that choice,
+    /// and a hidden one is not read anyway.
+    /// </summary>
+    private bool WaitsForAnswer(ProviderAccount account) =>
+        _settings.AskBeforeShowingNewAccounts &&
+        account is { Source: AccountSource.Found, Hidden: false, Pending: false };
 
     /// <summary>Points an account whose folder moved at its new location.</summary>
     public AccountAddResult Locate(string unitKey, string folder)

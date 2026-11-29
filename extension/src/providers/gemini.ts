@@ -608,7 +608,9 @@ async function startAgyHub(): Promise<AgyHub | undefined> {
       recordHubStartFailure();
       return undefined;
     }
-    if (await queryHubQuotaSummary(port, token) !== undefined) {
+    // Nothing is sent until the child itself listens on the port: before that, anything answering
+    // there is another process.
+    if (await ownsLoopbackPort(child.pid, port) && await queryHubQuotaSummary(port, token) !== undefined) {
       activeHub = { child, port, token };
       clearHubStartBackoff();
       return activeHub;
@@ -618,6 +620,28 @@ async function startAgyHub(): Promise<AgyHub | undefined> {
   try { child.kill(); } catch { /* It already exited. */ }
   recordHubStartFailure();
   return undefined;
+}
+
+/**
+ * True while the process still listens on the port at 127.0.0.1. Asked before this extension's own
+ * hub is sent its token, exactly as a discovered hub is: the port is picked by binding and releasing
+ * it before the child starts, so until the child has bound it, and again if it ever lets go, whoever
+ * else binds that loopback port (any account on this machine can) would be handed the token. Mirrors
+ * the desktop `AgyUsageProbe.OwnsListeningPort`.
+ */
+export async function ownsLoopbackPort(
+  pid: number | undefined,
+  port: number,
+  ports: (pid: number) => Promise<readonly number[]> = listeningPorts,
+): Promise<boolean> {
+  if (pid === undefined || !validPort(port)) {
+    return false;
+  }
+  try {
+    return (await ports(pid)).includes(port);
+  } catch {
+    return false;
+  }
 }
 
 /** True while a hub started by this session is still running. */
@@ -727,6 +751,11 @@ export async function queryDiscoveredHub(
 async function tryFetchAgyHubSnapshot(signal?: AbortSignal): Promise<UsageSnapshot | undefined> {
   const hub = await ensureAgyHub();
   if (!hub) {
+    return undefined;
+  }
+  // Re-read on every refresh, immediately before the token is sent: a hub that no longer owns its
+  // port is treated like one that stopped answering.
+  if (!await ownsLoopbackPort(hub.child.pid, hub.port)) {
     return undefined;
   }
   const metrics = await queryHubQuotaSummary(hub.port, hub.token, signal);
@@ -1185,13 +1214,48 @@ export function parseAntigravityProcessLines(stdout: string): AntigravityProcess
   return results;
 }
 
+/** One listening socket a request to 127.0.0.1 could reach: on that address itself, or on every address. */
+export interface LoopbackListener {
+  readonly port: number;
+  readonly scope: "loopback" | "any";
+  /** Whether the process being asked about holds it. */
+  readonly owned: boolean;
+}
+
 /**
- * Listening ports owned by a pid, parsed from `netstat -ano`. The obvious PowerShell spelling,
- * `Get-NetTCPConnection`, measured 1.2 s per call because PowerShell has to start and autoload
- * NetTCPIP; netstat is a plain native binary and answers in 15-33 ms.
+ * The ports on which a connection to 127.0.0.1 reaches the asked-about process and nobody else. The
+ * address matters as much as the port number: every local request goes to 127.0.0.1, and one port
+ * number can be held by two processes at once on different addresses, so a token for a server on
+ * `[::1]` or on every address would be handed to whoever holds 127.0.0.1 itself. A connection goes
+ * to the socket on 127.0.0.1 before one on every address, so another process on 127.0.0.1 always
+ * takes the port away, and another on every address does when this process is only there too.
+ * Mirrors the desktop `ListeningPortTable.LoopbackPorts`.
+ */
+export function loopbackPorts(listeners: readonly LoopbackListener[]): number[] {
+  const ports: number[] = [];
+  for (const listener of listeners) {
+    if (!listener.owned || ports.includes(listener.port)) {
+      continue;
+    }
+    const samePort = listeners.filter((other) => other.port === listener.port);
+    const onLoopback = samePort.some((other) => other.owned && other.scope === "loopback");
+    const contested = samePort.some((other) => !other.owned && (other.scope === "loopback" || !onLoopback));
+    if (!contested) {
+      ports.push(listener.port);
+    }
+  }
+  return ports;
+}
+
+/**
+ * The ports on which 127.0.0.1 reaches a pid, parsed from `netstat -ano`. The obvious PowerShell
+ * spelling, `Get-NetTCPConnection`, measured 1.2 s per call because PowerShell has to start and
+ * autoload NetTCPIP; netstat is a plain native binary and answers in 15-33 ms. Only IPv4 rows
+ * count: a listener on `[::1]` alone cannot be reached at 127.0.0.1, and one on both families has
+ * an IPv4 row too.
  */
 export function parseNetstatListeningPorts(stdout: string, pid: number): number[] {
-  const ports = new Set<number>();
+  const listeners: LoopbackListener[] = [];
   for (const line of stdout.split(/\r?\n/)) {
     const columns = line.trim().split(/\s+/);
     // PROTO  LOCAL  FOREIGN  STATE  PID — UDP rows have only four columns, so the length check
@@ -1214,19 +1278,18 @@ export function parseNetstatListeningPorts(stdout: string, pid: number): number[
     if (!/^(0\.0\.0\.0|\[::\]|\*):0$/.test(foreign)) {
       continue;
     }
-    if (Number(owner) !== pid) {
-      continue;
-    }
     const separator = local.lastIndexOf(":");
     if (separator < 0) {
       continue;
     }
+    const address = local.slice(0, separator);
+    const scope = address === "127.0.0.1" ? "loopback" : address === "0.0.0.0" ? "any" : undefined;
     const port = Number(local.slice(separator + 1));
-    if (validPort(port)) {
-      ports.add(port);
+    if (scope && validPort(port)) {
+      listeners.push({ port, scope, owned: Number(owner) === pid });
     }
   }
-  return [...ports];
+  return loopbackPorts(listeners);
 }
 
 async function listeningPorts(pid: number): Promise<number[]> {
@@ -1234,9 +1297,8 @@ async function listeningPorts(pid: number): Promise<number[]> {
     const systemRoot = process.env.SystemRoot ?? "C:\\Windows";
     const netstat = path.join(systemRoot, "System32", "netstat.exe");
     try {
-      // The whole table, not `-p TCP`, which omits IPv6 rows and would lose a language server
-      // listening on [::1]. collectProcessOutput truncates silently, so the cap is generous:
-      // a busy host's table still has to fit or the server's own row could be the part dropped.
+      // collectProcessOutput truncates silently, so the cap is generous: a busy host's table
+      // still has to fit or the server's own row could be the part dropped.
       const result = await collectProcessOutput(spawnSecure(netstat, ["-ano"]), 3_000, 4_194_304);
       return parseNetstatListeningPorts(result.stdout, pid);
     } catch {
@@ -1260,27 +1322,61 @@ async function listeningPorts(pid: number): Promise<number[]> {
       3_000,
       65_536,
     );
-    return [...new Set([...result.stdout.matchAll(/:(\d+)\s+\(LISTEN\)/g)].map((match) => Number(match[1])).filter(validPort))];
+    return parseLsofListeningPorts(result.stdout);
   } catch {
     return [];
   }
 }
 
 /**
- * LISTEN sockets from `/proc/net/tcp` or `/proc/net/tcp6`, keyed by socket inode. Columns:
+ * Ports from `lsof -iTCP -sTCP:LISTEN` rows of one pid, which name each socket as `127.0.0.1:49201`,
+ * `*:49201` or `[::1]:49201`. Only the first two can answer a request to 127.0.0.1.
+ */
+export function parseLsofListeningPorts(stdout: string): number[] {
+  return [...new Set(
+    [...stdout.matchAll(/(?:^|\s)(?:127\.0\.0\.1|\*):(\d+)\s+\(LISTEN\)/gm)].map((match) => Number(match[1])).filter(validPort),
+  )];
+}
+
+/** A LISTEN socket from the `/proc` socket tables that a request to 127.0.0.1 could reach. */
+export interface ProcListener {
+  readonly inode: string;
+  readonly port: number;
+  readonly scope: "loopback" | "any";
+}
+
+/**
+ * How a `/proc/net/tcp` or `/proc/net/tcp6` local address answers 127.0.0.1: the address itself
+ * (also as an IPv4-mapped IPv6 address), every address, or not at all, as for `::1`. The kernel
+ * prints the address in host byte order, so both orders are read.
+ */
+function procAddressScope(address: string): "loopback" | "any" | undefined {
+  const hex = address.toUpperCase();
+  if (/^0+$/.test(hex)) {
+    return hex.length === 8 || hex.length === 32 ? "any" : undefined;
+  }
+  return ["0100007F", "7F000001", "0000000000000000FFFF00000100007F", "00000000000000000000FFFF7F000001"].includes(hex)
+    ? "loopback"
+    : undefined;
+}
+
+/**
+ * LISTEN sockets from `/proc/net/tcp` or `/proc/net/tcp6` that can answer 127.0.0.1. Columns:
  * `sl local_address rem_address st ... uid timeout inode`, addresses as hex `ip:port`, `0A` is LISTEN.
  */
-export function parseProcNetListeners(text: string): Map<string, number> {
-  const listeners = new Map<string, number>();
+export function parseProcNetListeners(text: string): ProcListener[] {
+  const listeners: ProcListener[] = [];
   for (const line of text.split(/\r?\n/).slice(1)) {
     const columns = line.trim().split(/\s+/);
     if (columns.length < 10 || columns[3] !== "0A") {
       continue;
     }
-    const port = parseInt(columns[1]?.split(":")[1] ?? "", 16);
+    const [address, portHex] = columns[1]?.split(":") ?? [];
+    const scope = procAddressScope(address ?? "");
+    const port = parseInt(portHex ?? "", 16);
     const inode = columns[9];
-    if (validPort(port) && inode && inode !== "0") {
-      listeners.set(inode, port);
+    if (scope && validPort(port) && inode && inode !== "0") {
+      listeners.push({ inode, port, scope });
     }
   }
   return listeners;
@@ -1300,19 +1396,17 @@ const realProc: ProcFileSystem = {
 };
 
 /**
- * Linux ports a pid listens on, read straight from `/proc`: no tool to spawn, and it works on
- * servers without `lsof`, where the probe used to find nothing. Throws only when neither socket table
+ * Linux ports on which 127.0.0.1 reaches a pid, read straight from `/proc`: no tool to spawn, and it
+ * works on servers without `lsof`, where the probe used to find nothing. Throws only when neither socket table
  * can be read, so the caller can try `lsof` instead. A pid whose descriptors cannot be listed, such as
  * another user's or one that just exited, owns nothing: `lsof` could not see more.
  */
 export async function procListeningPorts(pid: number, proc: ProcFileSystem = realProc): Promise<number[]> {
-  const listeners = new Map<string, number>();
+  const listeners: ProcListener[] = [];
   let tablesRead = 0;
   for (const table of ["/proc/net/tcp", "/proc/net/tcp6"]) {
     try {
-      for (const [inode, port] of parseProcNetListeners(await proc.readFile(table))) {
-        listeners.set(inode, port);
-      }
+      listeners.push(...parseProcNetListeners(await proc.readFile(table)));
       tablesRead += 1;
     } catch {
       // A kernel without IPv6 has no tcp6 table.
@@ -1327,19 +1421,22 @@ export async function procListeningPorts(pid: number, proc: ProcFileSystem = rea
   } catch {
     return [];
   }
-  const ports = new Set<number>();
+  const owned = new Set<string>();
   for (const descriptor of descriptors) {
     try {
       const inode = (await proc.readlink(`/proc/${pid}/fd/${descriptor}`)).match(/^socket:\[(\d+)\]$/)?.[1];
-      const port = inode ? listeners.get(inode) : undefined;
-      if (port) {
-        ports.add(port);
+      if (inode) {
+        owned.add(inode);
       }
     } catch {
       // The descriptor closed while it was being read.
     }
   }
-  return [...ports];
+  return loopbackPorts(listeners.map((listener) => ({
+    port: listener.port,
+    scope: listener.scope,
+    owned: owned.has(listener.inode),
+  })));
 }
 
 function validPort(value: number): boolean {

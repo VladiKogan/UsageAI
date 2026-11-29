@@ -154,12 +154,9 @@ internal static class Program
             var manager = new AccountManager(ephemeral);
             manager.Scan(DateTimeOffset.UtcNow);
             var accountFilter = ValueAfter(args, "--account");
-            // A folder still waiting for Show / Ignore is read only when --account names it: reading
-            // a login can start the provider's CLI on that folder's configuration, and a folder
-            // that merely appeared in the profile has not been confirmed as the user's.
             var clients = manager.CreateClients(CreateUsageClients())
                 .Where(candidate => ProviderKey.ProviderOf(candidate.Id).Equals(providerId, StringComparison.OrdinalIgnoreCase))
-                .Where(candidate => accountFilter is not null || ephemeral.FindAccount(candidate.Id) is not { Pending: true })
+                .Where(candidate => DiagnoseReads(ephemeral.FindAccount(candidate.Id), accountFilter is not null))
                 .ToArray();
             if (accountFilter is not null)
             {
@@ -252,6 +249,16 @@ internal static class Program
         root["Attempts"] = System.Text.Json.JsonSerializer.SerializeToNode(attempts.ToArray());
         return root.ToJsonString(new System.Text.Json.JsonSerializerOptions { WriteIndented = true });
     }
+
+    /// <summary>
+    /// Whether a diagnostic reads an account without <c>--account</c> naming it. A found folder
+    /// still waiting for Show / Ignore, or answered with Ignore (hidden), is not: reading a login
+    /// can start the provider's CLI on that folder's configuration, and a folder that merely
+    /// appeared in the profile has not been confirmed as the user's.
+    /// </summary>
+    internal static bool DiagnoseReads(UsageAI.Models.ProviderAccount? account, bool namedByOption) =>
+        namedByOption ||
+        account is not ({ Pending: true } or { Hidden: true, Source: UsageAI.Models.AccountSource.Found });
 
     private static bool MatchesAccount(IUsageClient client, UsageAI.Models.ProviderAccount? account, string filter) =>
         UsageAI.Models.ProviderKey.AccountOf(client.Id).Equals(filter, StringComparison.OrdinalIgnoreCase) ||

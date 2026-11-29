@@ -43,7 +43,11 @@ If a provider secret may have been exposed, revoke or rotate it with that provid
   UNC). A folder found by the listing is not read for usage, and no CLI is started on it, until the
   user answers **Show**, on the first scan as on later ones (unless "ask before showing" is turned
   off): the provider's CLI treats the folder as its configuration, so a folder that merely appeared
-  in the profile could otherwise make it run what that configuration names. Who is signed in is read from local files only (`.claude.json`'s `oauthAccount`, the email
+  in the profile could otherwise make it run what that configuration names. A found folder that
+  holds the same person as an account already shown is a duplicate and is not read; when it stops
+  being one it waits for the same answer, and a folder still waiting never makes another a
+  duplicate. `--diagnose` reads a folder that is waiting, or was answered with **Ignore**, only
+  when `--account` names it. Who is signed in is read from local files only (`.claude.json`'s `oauthAccount`, the email
   in Codex's `id_token`) and kept as a hash plus the email, for labels. When a Claude login cannot
   be read, `.claude.json` is checked for a `primaryApiKey` only to say the login was switched to
   API billing; whether one exists is all that is used, and the key is never kept, sent or shown.
@@ -97,8 +101,9 @@ If a provider secret may have been exposed, revoke or rotate it with that provid
   each with stdin closed, bounded output and runtime, a minimal environment, and cleanup restricted to
   the exact process tree UsageAI created. The hub is reached over plain HTTP on 127.0.0.1 only, gated
   by a random token UsageAI mints per session and sends on every call; no other endpoint may be
-  plaintext. The tray app sends that token only while the child it started is the process listening
-  on the port, which it re-reads before the first call of every start and every refresh, and its
+  plaintext. The tray app and the extension send that token only while the child they started is
+  the process listening on the port, which they re-read before the first call of every start and
+  every refresh, and their
   loopback requests never go through a proxy, whatever `HTTP_PROXY` or the system proxy says. That token is supplied to the child both in its environment and as `--csrf_token`,
   because CLI builds from September 2026 onwards read only the latter. The command-line form is
   visible to local process listings, and to any process-creation auditing or endpoint agent that
@@ -118,6 +123,12 @@ If a provider secret may have been exposed, revoke or rotate it with that provid
   started. It calls only the read-only
   `GetUserStatus` and `RetrieveUserQuotaSummary` methods. The token is held in memory only, never
   persisted or logged, and is dropped as soon as that process stops owning the port.
+- A process owns a port, for every token above, only when a connection to 127.0.0.1 reaches that
+  process and no other: it listens on 127.0.0.1 itself, or on every IPv4 address while nobody else
+  listens on 127.0.0.1 with that number. A port number alone is not enough, because two processes
+  can hold one number on different addresses (`[::1]`, every address, 127.0.0.1), and a server on
+  `[::1]` alone is never asked. The request to the Antigravity IDE's language server accepts that
+  server's self-signed certificate on 127.0.0.1 and follows no redirect.
 
 The VS Code/Antigravity extension follows the same contract. Provider credentials stay in the local
 Node extension host and are never sent to its webview. Claude credentials remain read-only to the

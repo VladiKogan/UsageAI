@@ -312,6 +312,8 @@ internal sealed class GeminiUsageClient : IUsageClient, IForcedRefreshAware
                 // port, and with certificates unchecked here it could answer as the language server
                 // and receive the token.
                 UseProxy = false,
+                // A redirect would carry the token on to wherever the answer pointed.
+                AllowAutoRedirect = false,
                 ServerCertificateCustomValidationCallback = (request, _, _, _) =>
                     request.RequestUri?.Host is "127.0.0.1" or "localhost",
             };
@@ -1826,9 +1828,9 @@ internal sealed class GeminiUsageClient : IUsageClient, IForcedRefreshAware
         }
 
         /// <summary>
-        /// Reads the listening ports from the IP Helper API. This used to shell out to
-        /// <c>Get-NetTCPConnection</c>, which cost over a second per call and ran more than
-        /// once per refresh.
+        /// Reads the ports on which <c>127.0.0.1</c> reaches the process from the IP Helper API.
+        /// This used to shell out to <c>Get-NetTCPConnection</c>, which cost over a second per call
+        /// and ran more than once per refresh.
         /// </summary>
         internal static IReadOnlyList<ushort> GetListeningPortsForPid(uint pid) =>
             ListeningPortTable.ForProcess(pid);

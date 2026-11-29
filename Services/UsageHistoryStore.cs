@@ -197,11 +197,17 @@ internal static class UsageHistoryStore
         {
             using var document = JsonDocument.Parse(line, new JsonDocumentOptions { MaxDepth = 4 });
             var root = document.RootElement;
+            // The kinds are checked first: the typed readers throw on a value of another kind
+            // rather than answer false, and one such line would stop the app starting.
             if (root.ValueKind != JsonValueKind.Object ||
                 !root.TryGetProperty("t", out var at) ||
                 !root.TryGetProperty("p", out var provider) ||
                 !root.TryGetProperty("m", out var metric) ||
                 !root.TryGetProperty("u", out var used) ||
+                at.ValueKind != JsonValueKind.String ||
+                provider.ValueKind != JsonValueKind.String ||
+                metric.ValueKind != JsonValueKind.String ||
+                used.ValueKind != JsonValueKind.Number ||
                 !at.TryGetDateTimeOffset(out var timestamp) ||
                 !used.TryGetInt32(out var usedPercent))
             {
