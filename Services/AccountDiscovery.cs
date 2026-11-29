@@ -532,5 +532,26 @@ internal static class AccountCommands
 
     /// <summary>The line that makes the CLI in a terminal use <paramref name="folder"/>.</summary>
     public static string UseFolder(string providerId, string folder) =>
-        $"$env:{AccountDiscovery.FolderVariable(providerId)}='{folder.Replace("'", "''", StringComparison.Ordinal)}'";
+        $"$env:{AccountDiscovery.FolderVariable(providerId)}='{PowerShellQuoted(folder)}'";
+
+    /// <summary>
+    /// Text for the inside of a PowerShell single-quoted string. PowerShell ends such a string at
+    /// the typographic quotes U+2018, U+2019, U+201A and U+201B as well as at <c>'</c>, and all
+    /// five are legal in a folder name, so each is doubled: a folder named with one cannot close
+    /// the string and have the rest of its name run as commands when the line is pasted.
+    /// </summary>
+    internal static string PowerShellQuoted(string value)
+    {
+        var text = new System.Text.StringBuilder(value.Length + 2);
+        foreach (var character in value)
+        {
+            text.Append(character);
+            if (character is '\'' or '‘' or '’' or '‚' or '‛')
+            {
+                text.Append(character);
+            }
+        }
+
+        return text.ToString();
+    }
 }

@@ -308,6 +308,10 @@ internal sealed class GeminiUsageClient : IUsageClient, IForcedRefreshAware
 
             var handler = new HttpClientHandler
             {
+                // Loopback only, never through a proxy: a proxy would be handed the CONNECT for this
+                // port, and with certificates unchecked here it could answer as the language server
+                // and receive the token.
+                UseProxy = false,
                 ServerCertificateCustomValidationCallback = (request, _, _, _) =>
                     request.RequestUri?.Host is "127.0.0.1" or "localhost",
             };

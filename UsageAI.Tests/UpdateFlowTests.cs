@@ -234,19 +234,19 @@ internal static class UpdateFlowTests
         var exitCode = 1;
         UsageApplicationContext? current = null;
 
-        async Task<string> Download(UpdateRelease _, IProgress<double>? progress, CancellationToken __)
+        async Task<VerifiedInstaller> Download(UpdateRelease _, IProgress<double>? progress, CancellationToken __)
         {
             progress?.Report(0.5);
             await Task.Yield();
             progress?.Report(1);
             await Task.Yield();
             stages.Add(current!.UpdateWindow!.Stage);
-            return installerPath;
+            return new VerifiedInstaller(installerPath);
         }
 
-        Process Launch(string path)
+        Process Launch(VerifiedInstaller verified)
         {
-            launched = path;
+            launched = verified.Path;
             stages.Add(current!.UpdateWindow!.Stage);
             noteAtLaunch = File.ReadAllText(AppPaths.UpdateHandoffFile);
             // A real child that exits with the code under test, standing in for Setup.
@@ -287,7 +287,7 @@ internal static class UpdateFlowTests
                 var cancel = true;
                 current = null;
                 using (var cancelling = NewContext(
-                    downloadInstaller: (_, _, _) => Task.FromResult(installerPath),
+                    downloadInstaller: (_, _, _) => Task.FromResult(new VerifiedInstaller(installerPath)),
                     launchInstaller: _ => cancel ? throw new UpdateInstallException("The update installation was cancelled.") : null!))
                 {
                     Run(cancelling.InstallUpdateAsync(release));
@@ -346,8 +346,8 @@ internal static class UpdateFlowTests
 
     private static UsageApplicationContext NewContext(
         UpdateHandoffResult? updateResult = null,
-        Func<UpdateRelease, IProgress<double>?, CancellationToken, Task<string>>? downloadInstaller = null,
-        Func<string, Process>? launchInstaller = null) =>
+        Func<UpdateRelease, IProgress<double>?, CancellationToken, Task<VerifiedInstaller>>? downloadInstaller = null,
+        Func<VerifiedInstaller, Process>? launchInstaller = null) =>
         new(
             new IUsageClient[] { new IdleClient() },
             new AppSettings { GlobalHotkeyEnabled = false },

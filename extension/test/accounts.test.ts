@@ -255,6 +255,11 @@ test("identity comes from local files only, and labels fall back from name to em
   assert.equal(inheritedLoginFolder("codex", { CODEX_HOME: `"${path.resolve("/srv/codex")}"` }, "/home/dev"), path.resolve("/srv/codex"));
   assert.equal(commandWithEnvironment("CODEX_HOME", "C:\\it's", "codex login", "win32"), "$env:CODEX_HOME='C:\\it''s'; codex login");
   assert.equal(commandWithEnvironment("CODEX_HOME", "/it's", "codex login", "linux"), "CODEX_HOME='/it'\\''s' codex login");
+  // PowerShell also ends a single-quoted string at the typographic quotes, so each is doubled.
+  assert.equal(
+    commandWithEnvironment("CLAUDE_CONFIG_DIR", "C:\\.claude-a\u2019;calc;\u2018b\u201A\u201B", "claude", "win32"),
+    "$env:CLAUDE_CONFIG_DIR='C:\\.claude-a\u2019\u2019;calc;\u2018\u2018b\u201A\u201A\u201B\u201B'; claude",
+  );
 });
 
 const entry = (overrides: Partial<AccountEntry> & Pick<AccountEntry, "provider" | "id">): AccountEntry => ({
@@ -413,7 +418,7 @@ test("the main login's sign-in clears an inherited folder variable first", () =>
   assert.equal(new ClaudeUsageClient().signInCommand, "claude");
 });
 
-test("the account service shows first-run finds at once and asks about later ones", async () => {
+test("the account service asks about a found login on the first run and on later ones", async () => {
   await withTemporaryFolder("usageai-accounts-service-", async (home) => {
     await writeLogin(path.join(home, ".claude"), "claude");
     await writeFile(path.join(home, ".claude.json"), JSON.stringify({ oauthAccount: { emailAddress: "me@example.com" } }), "utf8");
@@ -439,12 +444,20 @@ test("the account service shows first-run finds at once and asks about later one
     });
     service.onDidChange((accounts) => changes.push(accounts.map((account) => account.unitKey)));
 
-    // The first run shows the logins already here, with one message.
-    assert.deepEqual(await service.scan(), { pending: 0 });
+    // The first run asks about a login it finds in the home folder, as every later scan does: the
+    // login is not read (which can start the provider's CLI on that folder's configuration) until
+    // the user has said it is theirs.
+    assert.deepEqual(await service.scan(), { pending: 1 });
+    assert.deepEqual(service.accounts.map((account) => account.label), ["me@example.com", ".codex"]);
+    for (let index = 0; index < 5 && service.pending.length > 0; index += 1) {
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+    assert.deepEqual(questions, ["New Claude account found: team@example.com"]);
+    questions.length = 0;
     assert.deepEqual(service.accounts.map((account) => account.label), ["me@example.com", "team@example.com", ".codex"]);
-    assert.deepEqual(announcements, ["Found 2 Claude accounts: me@example.com, team@example.com."]);
+    assert.deepEqual(announcements, []);
     assert.equal(service.lastScanAt, now);
-    assert.equal(changes.length, 1);
+    assert.equal(changes.length, 2);
     assert.equal(await service.scanIfDue(), false);
 
     // A login that appears later is held back until the user answers.
@@ -463,7 +476,7 @@ test("the account service shows first-run finds at once and asks about later one
     assert.deepEqual(service.accounts.map((account) => account.label), ["me@example.com", "team@example.com", "later@example.com", ".codex"]);
     assert.equal(service.pending.length, 0);
     assert.equal((saved as AccountState).ignored.length, 1);
-    assert.equal(announcements.length, 1);
+    assert.equal(announcements.length, 0);
 
     // Answered with Show straight from the notification.
     await writeLogin(path.join(home, ".claude-third"), "claude", { email: "third@example.com", org: "third" });
@@ -1044,6 +1057,9 @@ test("the account service lists every login for Manage Accounts, shown or not", 
       saveState: (state) => { saved = state; },
     });
     await service.scan();
+    // Both found logins wait for an answer, the first scan included.
+    assert.deepEqual(service.pending.map((account) => account.label).sort(), ["lab@example.com", "skip@example.com"]);
+    await service.answer(accountIdForPath(path.join(home, ".claude-lab")), "show");
     await service.answer(accountIdForPath(path.join(home, ".claude-skip")), "ignore");
     assert.deepEqual(service.catalog().map((managed) => [managed.account.label, managed.status, managed.found]), [
       [".claude", "shown", false],

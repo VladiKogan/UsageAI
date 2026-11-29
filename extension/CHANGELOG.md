@@ -1,5 +1,26 @@
 # Changelog
 
+## Unreleased
+
+### Security
+
+- **A Copilot token filed under a server name UsageAI cannot read is no longer sent to
+  github.com.** A token saved in `apps.json` or the Copilot CLI's settings under a host written
+  without a dot, such as a GitHub Enterprise Server known only by a short name, was taken for a
+  github.com token and tried against `api.github.com`. It is now left out, like a token for any
+  other self-hosted server.
+- **A login folder UsageAI finds is not read until you answer Show, on the first run too.** The
+  first run showed every `.claude…` or `.codex…` folder in your home folder at once, and reading
+  a login can start the provider's CLI on that folder's own configuration, so a folder that
+  merely appeared there, from an extracted archive or a restored backup, could make the CLI run
+  what its configuration names. Found folders are now asked about from the start; a folder your
+  own `CLAUDE_CONFIG_DIR` or `CODEX_HOME` names still shows at once on a first run. Accounts you
+  already see are unchanged.
+- **The sign-in command copied for an account is safe to paste for any folder name.** On Windows
+  the PowerShell line doubled only `'` inside its quoted folder, but PowerShell also closes such
+  a string at the curly quotes a folder name may contain. All five quote characters are doubled
+  now.
+
 ## 0.1.27
 
 ### Added

@@ -302,9 +302,9 @@ internal sealed class GitHubCopilotUsageClient : IUsageClient
             AddTokensFromFile(tokens, path);
         }
 
-        foreach (var token in WindowsCredentialReader.FindGenericPasswords("copilot-cli"))
+        foreach (var (account, token) in WindowsCredentialReader.FindGenericCredentials("copilot-cli"))
         {
-            AddToken(tokens, token);
+            AddSavedToken(tokens, account, token);
         }
 
         if (IsGitHubCliFallbackEnabled())
@@ -402,6 +402,30 @@ internal sealed class GitHubCopilotUsageClient : IUsageClient
             ? NormalizeHost(key)
             : null;
 
+    /// <summary>
+    /// True when a key is written as a host (a URL, or <c>host:appId</c>) that cannot be read as
+    /// one, such as a single-label server name. Whatever it holds belongs to a host UsageAI cannot
+    /// name, so it is left out rather than taken for a github.com token.
+    /// </summary>
+    internal static bool NamesUnreadableHost(string key) =>
+        (key.StartsWith("https://", StringComparison.OrdinalIgnoreCase) ||
+         key.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ||
+         key.Contains(':', StringComparison.Ordinal)) &&
+        NormalizeHost(key) is null;
+
+    /// <summary>
+    /// Adds a token the Copilot CLI saved in Windows Credential Manager. Its account is
+    /// <c>&lt;host URL&gt;:&lt;login&gt;</c>, so the token goes to that host's service like one
+    /// read from a file; an account that names no host is github.com's.
+    /// </summary>
+    internal static void AddSavedToken(ISet<string> tokens, string account, string? token)
+    {
+        if (!NamesUnreadableHost(account))
+        {
+            AddToken(tokens, token, HostFromKey(account, holdsToken: false));
+        }
+    }
+
     /// <summary>A bare lower-case DNS host from a value such as <c>https://octocorp.ghe.com/</c>.</summary>
     internal static string? NormalizeHost(string? value)
     {
@@ -449,13 +473,14 @@ internal sealed class GitHubCopilotUsageClient : IUsageClient
                     {
                         foreach (var savedToken in property.Value.EnumerateObject())
                         {
-                            if (savedToken.Value.ValueKind == JsonValueKind.String)
+                            if (savedToken.Value.ValueKind == JsonValueKind.String &&
+                                !NamesUnreadableHost(savedToken.Name))
                             {
                                 AddToken(tokens, savedToken.Value.GetString(), HostFromKey(savedToken.Name, holdsToken: true) ?? host);
                             }
                         }
                     }
-                    else if (property.Value.ValueKind == JsonValueKind.Object)
+                    else if (property.Value.ValueKind == JsonValueKind.Object && !NamesUnreadableHost(property.Name))
                     {
                         var holdsToken = property.Value.TryGetProperty("oauth_token", out _);
                         AddTokensFromElement(tokens, property.Value, HostFromKey(property.Name, holdsToken) ?? host);

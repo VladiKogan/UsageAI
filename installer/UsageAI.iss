@@ -85,34 +85,33 @@ const
   StartupApprovedKey = 'Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run';
   StartupValueName = '{#StartupValueName}';
 
+{ Setup runs elevated, so nothing here is found through the PATH or passed through a shell: the
+  PATH holds folders the unelevated user can write to, and so can the TEMP path a command line
+  would carry. The runtime is looked for on disk where .NET says it is installed, and Setup
+  downloads it itself. }
+function DotNetRoot(): string;
+begin
+  { .NET records the x64 install folder in the 32-bit view of the registry. }
+  if not RegQueryStringValue(HKLM32, 'SOFTWARE\dotnet\Setup\InstalledVersions\x64', 'InstallLocation', Result) or
+     (Result = '') then
+    Result := ExpandConstant('{commonpf64}\dotnet');
+  Result := RemoveBackslashUnlessRoot(Result);
+end;
+
 function IsDotNetDesktopRuntimeInstalled(): Boolean;
 var
-  ResultCode: Integer;
-  TmpFileName: string;
-  Output: TStringList;
-  I: Integer;
+  FindRec: TFindRec;
 begin
   Result := False;
-  TmpFileName := ExpandConstant('{tmp}\dotnet-runtimes.txt');
-  if Exec(ExpandConstant('{cmd}'), '/C dotnet --list-runtimes > "' + TmpFileName + '" 2>nul',
-     '', SW_HIDE, ewWaitUntilTerminated, ResultCode) then
+  if FindFirst(DotNetRoot() + '\shared\Microsoft.WindowsDesktop.App\10.*', FindRec) then
   begin
-    if FileExists(TmpFileName) then
-    begin
-      Output := TStringList.Create;
-      try
-        Output.LoadFromFile(TmpFileName);
-        for I := 0 to Output.Count - 1 do
-        begin
-          if Pos('Microsoft.WindowsDesktop.App 10.', Output[I]) = 1 then
-          begin
-            Result := True;
-            Break;
-          end;
-        end;
-      finally
-        Output.Free;
-      end;
+    try
+      repeat
+        if FindRec.Attributes and FILE_ATTRIBUTE_DIRECTORY <> 0 then
+          Result := True;
+      until Result or not FindNext(FindRec);
+    finally
+      FindClose(FindRec);
     end;
   end;
 end;
@@ -121,19 +120,15 @@ function InstallDotNetDesktopRuntime(): Boolean;
 var
   ResultCode: Integer;
   InstallerPath: string;
-  DownloadCommand: string;
 begin
   Result := False;
-  InstallerPath := ExpandConstant('{tmp}\windowsdesktop-runtime-win-x64.exe');
-  DownloadCommand := '/C powershell -NoProfile -ExecutionPolicy Bypass -Command ' +
-    '"[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; ' +
-    'try { Invoke-WebRequest -Uri ''' + DotNetRuntimeUrl + ''' -OutFile ''' + InstallerPath + ''' -UseBasicParsing } ' +
-    'catch { exit 1 }"';
+  try
+    DownloadTemporaryFile(DotNetRuntimeUrl, 'windowsdesktop-runtime-win-x64.exe', '', nil);
+  except
+    Exit;
+  end;
 
-  if not Exec(ExpandConstant('{cmd}'), DownloadCommand, '', SW_HIDE, ewWaitUntilTerminated, ResultCode) then
-    Exit;
-  if ResultCode <> 0 then
-    Exit;
+  InstallerPath := ExpandConstant('{tmp}\windowsdesktop-runtime-win-x64.exe');
   if not FileExists(InstallerPath) then
     Exit;
 
@@ -146,8 +141,11 @@ end;
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
   Result := '';
-  if not IsDotNetDesktopRuntimeInstalled() then
+  if IsDotNetDesktopRuntimeInstalled() then
+    Log('.NET 10 Desktop Runtime found under ' + DotNetRoot() + '.')
+  else
   begin
+    Log('.NET 10 Desktop Runtime not found under ' + DotNetRoot() + '; installing it.');
     if not InstallDotNetDesktopRuntime() then
       Result := 'The .NET 10 Desktop Runtime is required and could not be installed ' +
         'automatically (this needs an internet connection). Install it manually from ' +
@@ -170,9 +168,31 @@ begin
   end;
 end;
 
+{ The uninstaller runs elevated and the list is a file the unelevated user can write, so a listed
+  path is only ever taken as what the app creates by default: a folder directly inside the user's
+  profile whose name starts with .claude or .codex and goes on. Anything else in the list, a
+  system folder or a path that climbs out with "..", is ignored and left alone. }
+function IsCreatedLoginFolder(const Listed: string): Boolean;
+var
+  Folder, Name, Profile: string;
+begin
+  Result := False;
+  Folder := RemoveBackslashUnlessRoot(Listed);
+  Profile := RemoveBackslashUnlessRoot(ExpandConstant('{%USERPROFILE}'));
+  if (Profile = '') or (Pos('..', Folder) > 0) or (Pos('/', Folder) > 0) or
+     (CompareText(ExtractFileDir(Folder), Profile) <> 0) then
+    Exit;
+
+  Name := Lowercase(ExtractFileName(Folder));
+  Result :=
+    ((Pos('.claude', Name) = 1) and (Length(Name) > Length('.claude'))) or
+    ((Pos('.codex', Name) = 1) and (Length(Name) > Length('.codex')));
+end;
+
 { "Sign in to another account" makes login folders such as %USERPROFILE%\.claude-work, and the app
   lists them in created-logins.txt. Only those are offered, by path, defaulting to keep: they hold
-  logins the user's own CLI may still use. No other .claude-* or .codex-* folder is ever touched. }
+  logins the user's own CLI may still use. No other .claude-* or .codex-* folder is ever touched,
+  and a login folder made anywhere else is kept. }
 procedure RemoveCreatedLoginsIfAsked();
 var
   ListFile, Listed: string;
@@ -190,7 +210,8 @@ begin
     begin
       Listed := Trim(Lines[I]);
       { A full local path below a drive root, never a root, a share or a relative path. }
-      if (Length(Listed) > 3) and (Copy(Listed, 2, 2) = ':\') and DirExists(Listed) then
+      if (Length(Listed) > 3) and (Copy(Listed, 2, 2) = ':\') and IsCreatedLoginFolder(Listed) and
+         DirExists(Listed) then
         Folders.Add(Listed);
     end;
 

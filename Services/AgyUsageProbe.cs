@@ -52,7 +52,31 @@ internal static class AgyUsageProbe
     private static readonly TimeSpan DiscoveredHubStatusTimeout = TimeSpan.FromSeconds(5);
 
     /// <summary>For hubs other processes run; the per-call timeouts above bound each request.</summary>
-    private static readonly HttpClient DiscoveredHubClient = SecureHttp.CreateClient(TimeSpan.FromSeconds(20));
+    private static readonly HttpClient DiscoveredHubClient = SecureHttp.CreateLoopbackClient(TimeSpan.FromSeconds(20));
+
+    /// <summary>
+    /// True while the process still listens on the port. Asked before UsageAI's own hub is sent its
+    /// token, exactly as a discovered hub is: the port is picked by binding and releasing it before
+    /// the child starts, so until the child has bound it, and again if it ever lets go, whoever
+    /// else binds that loopback port (any account on this machine can) would be handed the token.
+    /// Checks replace it.
+    /// </summary>
+    internal static Func<int, ushort, bool> OwnsListeningPort { get; set; } = DefaultOwnsListeningPort;
+
+    internal static bool DefaultOwnsListeningPort(int processId, ushort port) =>
+        ListeningPortTable.ForProcess((uint)processId).Contains(port);
+
+    private static bool HubOwnsPort(Process? process, ushort port)
+    {
+        try
+        {
+            return process is { HasExited: false } && port != 0 && OwnsListeningPort(process.Id, port);
+        }
+        catch (InvalidOperationException)
+        {
+            return false;
+        }
+    }
 
     /// <summary>
     /// UsageAI's own hub child, which the serving-hub short cut already asks. The Antigravity probe
@@ -197,6 +221,13 @@ internal static class AgyUsageProbe
             return null;
         }
 
+        // Re-read on every refresh, immediately before the token is sent: a hub that no longer
+        // owns its port is treated like one that stopped answering.
+        if (!HubOwnsPort(_hubProcess, _hubPort))
+        {
+            return null;
+        }
+
         // This build of the service rejects unknown request fields, and both calls take no arguments.
         using var summary = await TryPostAsync(client, "RetrieveUserQuotaSummary", "{}", cancellationToken);
         if (summary is null)
@@ -265,7 +296,7 @@ internal static class AgyUsageProbe
             _ = ProcessSecurity.DrainTextAsync(process.StandardOutput, MaxErrorCharacters, CancellationToken.None);
             _ = ProcessSecurity.DrainTextAsync(process.StandardError, MaxErrorCharacters, CancellationToken.None);
 
-            var client = SecureHttp.CreateClient(TimeSpan.FromSeconds(5));
+            var client = SecureHttp.CreateLoopbackClient(TimeSpan.FromSeconds(5));
             _hubPort = port;
             _hubToken = token;
             using var ready = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -274,7 +305,11 @@ internal static class AgyUsageProbe
             {
                 while (!ready.IsCancellationRequested && !process.HasExited)
                 {
-                    using var probe = await TryPostAsync(client, "RetrieveUserQuotaSummary", "{}", ready.Token);
+                    // Nothing is sent until the child itself listens on the port: before that,
+                    // anything answering there is another process.
+                    using var probe = HubOwnsPort(process, port)
+                        ? await TryPostAsync(client, "RetrieveUserQuotaSummary", "{}", ready.Token)
+                        : null;
                     if (probe is not null)
                     {
                         _hubProcess = process;

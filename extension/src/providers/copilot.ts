@@ -62,6 +62,16 @@ export function userEndpointFor(host: string | undefined): string | undefined {
 export function hostFromKey(key: string, holdsToken: boolean): string | undefined {
   return /^https?:\/\//i.test(key) || key.includes(":") || holdsToken ? normalizeHost(key) : undefined;
 }
+
+/**
+ * True when a key is written as a host (a URL, or `host:appId`) that cannot be read as one, such as
+ * a single-label server name. Whatever it holds belongs to a host UsageAI cannot name, so it is left
+ * out rather than taken for a github.com token. Mirrors the desktop `NamesUnreadableHost`.
+ */
+export function namesUnreadableHost(key: string): boolean {
+  return (/^https?:\/\//i.test(key) || key.includes(":")) && normalizeHost(key) === undefined;
+}
+
 export class CopilotUsageClient implements UsageClient {
   public readonly id = "copilot";
   public readonly displayName = "GitHub Copilot";
@@ -265,11 +275,11 @@ export function addTokensFromValue(tokens: Set<string>, value: unknown, depth: n
       addToken(tokens, child, host);
     } else if (key === "copilotTokens" && isObject(child)) {
       for (const [tokenKey, token] of Object.entries(child)) {
-        if (typeof token === "string") {
+        if (typeof token === "string" && !namesUnreadableHost(tokenKey)) {
           addToken(tokens, token, hostFromKey(tokenKey, true) ?? host);
         }
       }
-    } else if (isObject(child)) {
+    } else if (isObject(child) && !namesUnreadableHost(key)) {
       addTokensFromValue(tokens, child, depth + 1, hostFromKey(key, typeof child.oauth_token === "string") ?? host);
     }
   }

@@ -1719,6 +1719,13 @@ internal static class CoverageExpansionTests
         Null(GitHubCopilotUsageClient.HostFromKey("settings.panel", holdsToken: false));
         Null(GitHubCopilotUsageClient.HostFromKey("first", holdsToken: true));
 
+        // A key written as a host that cannot be read as one is not github.com's.
+        True(GitHubCopilotUsageClient.NamesUnreadableHost("ghes:Iv1Example"));
+        True(GitHubCopilotUsageClient.NamesUnreadableHost("https://ghes/"));
+        False(GitHubCopilotUsageClient.NamesUnreadableHost("github.com:Ov23liExample"));
+        False(GitHubCopilotUsageClient.NamesUnreadableHost("settings.panel"));
+        False(GitHubCopilotUsageClient.NamesUnreadableHost("first"));
+
         var directory = Path.Combine(AppPaths.DataDirectory, $"copilot-hosts-{Guid.NewGuid():N}");
         Directory.CreateDirectory(directory);
         try
@@ -1731,13 +1738,25 @@ internal static class CoverageExpansionTests
                   "github.com:Ov23liExample": {"user": "dev", "oauth_token": "gh-token", "githubAppId": "Ov23liExample"},
                   "octocorp.ghe.com:Iv1Example": {"user": "dev", "oauth_token": "ghe-token"},
                   "github.mycorp.com": {"user": "dev", "oauth_token": "ghes-token"},
-                  "nested": {"copilotTokens": {"https://second.ghe.com:dev": "ghe-cli-token", "plain": "plain-token"}}
+                  "ghes:Iv1Example": {"user": "dev", "oauth_token": "single-label-token"},
+                  "nested": {"copilotTokens": {"https://second.ghe.com:dev": "ghe-cli-token", "https://ghes:dev": "single-label-cli-token", "plain": "plain-token"}}
                 }
                 """);
             var tokens = new HashSet<string>(StringComparer.Ordinal);
             InvokePrivateStatic<object?>(typeof(GitHubCopilotUsageClient), "AddTokensFromFile", tokens, appsJson);
-            // The self-hosted Enterprise Server token is left out rather than sent to github.com.
+            // The self-hosted Enterprise Server tokens are left out rather than sent to github.com,
+            // a server known only by a single-label name included.
             Equal("gh-token,ghe-token,ghe-cli-token,plain-token", string.Join(',', tokens));
+
+            // Windows Credential Manager names the host in the account the token was saved under.
+            GitHubCopilotUsageClient.AddSavedToken(tokens, "https://github.com:dev", "saved-gh-token");
+            GitHubCopilotUsageClient.AddSavedToken(tokens, "https://third.ghe.com:dev", "saved-ghe-token");
+            GitHubCopilotUsageClient.AddSavedToken(tokens, "https://github.mycorp.com:dev", "saved-ghes-token");
+            GitHubCopilotUsageClient.AddSavedToken(tokens, "https://ghes:dev", "saved-single-label-token");
+            GitHubCopilotUsageClient.AddSavedToken(tokens, "dev", "saved-plain-token");
+            Equal(
+                "gh-token,ghe-token,ghe-cli-token,plain-token,saved-gh-token,saved-ghe-token,saved-plain-token",
+                string.Join(',', tokens));
 
             var hosts = new Dictionary<string, string>(StringComparer.Ordinal);
             using var http = new HttpClient(new StubHttpHandler((request, _, _) =>
@@ -1751,7 +1770,11 @@ internal static class CoverageExpansionTests
             Equal("api.octocorp.ghe.com", hosts["ghe-token"]);
             Equal("api.second.ghe.com", hosts["ghe-cli-token"]);
             Equal("api.github.com", hosts["plain-token"]);
+            Equal("api.github.com", hosts["saved-gh-token"]);
+            Equal("api.third.ghe.com", hosts["saved-ghe-token"]);
+            Equal("api.github.com", hosts["saved-plain-token"]);
             False(hosts.ContainsKey("ghes-token"));
+            False(hosts.ContainsKey("saved-ghes-token"));
         }
         finally
         {
@@ -2506,6 +2529,11 @@ internal static class CoverageExpansionTests
                       "name":"UsageAI-99.0.0-Setup.exe.sha256",
                       "size":100,
                       "browser_download_url":"https://github.com/VladiKogan/UsageAI/releases/download/v99.0.0/UsageAI-99.0.0-Setup.exe.sha256"
+                    },
+                    {
+                      "name":"UsageAI-99.0.0-Setup.exe.sig",
+                      "size":88,
+                      "browser_download_url":"https://github.com/VladiKogan/UsageAI/releases/download/v99.0.0/UsageAI-99.0.0-Setup.exe.sig"
                     }
                   ]
                 }
@@ -2521,6 +2549,10 @@ internal static class CoverageExpansionTests
             Equal("99.0.0", release.Version);
             Equal("UsageAI-99.0.0-Setup.exe", release.Installer!.Name);
             Equal("UsageAI-99.0.0-Setup.exe.sha256", release.Checksum!.Name);
+            Equal("UsageAI-99.0.0-Setup.exe.sig", release.Signature!.Name);
+            True(release.CanInstall);
+            // Without the release key's signature the app only offers the release page.
+            False((release with { Signature = null }).CanInstall);
         }
 
         using (var http = new HttpClient(new StubHttpHandler((_, _, _) =>
@@ -2718,34 +2750,75 @@ internal static class CoverageExpansionTests
         True(UpdateChecker.IsCheckDue(now.AddHours(-24), now));
     }
 
+    /// <summary>A release whose assets are signed with a key made for the check.</summary>
+    private sealed class SignedReleaseFixture : IDisposable
+    {
+        private readonly ECDsa _key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+
+        public SignedReleaseFixture(string version, string contents)
+        {
+            InstallerName = $"UsageAI-{version}-Setup.exe";
+            InstallerBytes = Encoding.UTF8.GetBytes(contents);
+            ChecksumBytes = Encoding.ASCII.GetBytes(ChecksumLine(InstallerBytes, InstallerName));
+            SignatureBytes = Sign(InstallerBytes, InstallerName);
+            var point = _key.ExportParameters(includePrivateParameters: false).Q;
+            PublicKey = Convert.ToBase64String(point.X!.Concat(point.Y!).ToArray());
+            var download = $"https://github.com/VladiKogan/UsageAI/releases/download/v{version}/{InstallerName}";
+            Release = new UpdateRelease(
+                $"v{version}",
+                version,
+                new Uri($"https://github.com/VladiKogan/UsageAI/releases/tag/v{version}"),
+                new UpdateAsset(InstallerName, new Uri(download), InstallerBytes.Length),
+                new UpdateAsset($"{InstallerName}.sha256", new Uri($"{download}.sha256"), ChecksumBytes.Length),
+                new UpdateAsset($"{InstallerName}.sig", new Uri($"{download}.sig"), SignatureBytes.Length));
+        }
+
+        public string InstallerName { get; }
+
+        public byte[] InstallerBytes { get; }
+
+        public byte[] ChecksumBytes { get; }
+
+        public byte[] SignatureBytes { get; }
+
+        public string PublicKey { get; }
+
+        public UpdateRelease Release { get; }
+
+        public static string ChecksumLine(byte[] installer, string name) =>
+            $"{Convert.ToHexString(SHA256.HashData(installer)).ToLowerInvariant()}  {name}";
+
+        /// <summary>The <c>.sig</c> asset the key would publish for these bytes under this name.</summary>
+        public byte[] Sign(byte[] installer, string name) =>
+            Encoding.ASCII.GetBytes(Convert.ToBase64String(
+                _key.SignData(Encoding.ASCII.GetBytes(ChecksumLine(installer, name)), HashAlgorithmName.SHA256)));
+
+        /// <summary>Answers the checksum, the signature and the installer, in the order they are asked for.</summary>
+        public HttpClient Serve(byte[]? checksum = null, byte[]? signature = null, byte[]? installer = null) =>
+            new(new StubHttpHandler((_, call, _) => Task.FromResult(BinaryResponse(call switch
+            {
+                1 => checksum ?? ChecksumBytes,
+                2 => signature ?? SignatureBytes,
+                _ => installer ?? InstallerBytes,
+            }))));
+
+        public void Dispose() => _key.Dispose();
+    }
+
     public static async Task TestUpdateInstallerAsync()
     {
-        var installerName = "UsageAI-99.0.0-Setup.exe";
-        var installerBytes = Encoding.UTF8.GetBytes("synthetic verified installer");
-        var checksumText =
-            $"{Convert.ToHexString(SHA256.HashData(installerBytes)).ToLowerInvariant()}  {installerName}";
-        var checksumBytes = Encoding.ASCII.GetBytes(checksumText);
-        var release = new UpdateRelease(
-            "v99.0.0",
-            "99.0.0",
-            new Uri("https://github.com/VladiKogan/UsageAI/releases/tag/v99.0.0"),
-            new UpdateAsset(
-                installerName,
-                new Uri($"https://github.com/VladiKogan/UsageAI/releases/download/v99.0.0/{installerName}"),
-                installerBytes.Length),
-            new UpdateAsset(
-                $"{installerName}.sha256",
-                new Uri($"https://github.com/VladiKogan/UsageAI/releases/download/v99.0.0/{installerName}.sha256"),
-                checksumBytes.Length));
-
+        using var fixture = new SignedReleaseFixture("99.0.0", "synthetic verified installer");
         var handler = new StubHttpHandler((request, call, _) => call switch
         {
             1 => Task.FromResult(RedirectResponse(
                 "https://release-assets.githubusercontent.com/usageai/checksum")),
-            2 => Task.FromResult(BinaryResponse(checksumBytes)),
+            2 => Task.FromResult(BinaryResponse(fixture.ChecksumBytes)),
             3 => Task.FromResult(RedirectResponse(
+                "https://release-assets.githubusercontent.com/usageai/signature")),
+            4 => Task.FromResult(BinaryResponse(fixture.SignatureBytes)),
+            5 => Task.FromResult(RedirectResponse(
                 "https://release-assets.githubusercontent.com/usageai/installer")),
-            4 => Task.FromResult(BinaryResponse(installerBytes)),
+            6 => Task.FromResult(BinaryResponse(fixture.InstallerBytes)),
             _ => throw new InvalidOperationException($"Unexpected update request: {request.RequestUri}"),
         });
         var directory = Path.Combine(
@@ -2756,33 +2829,143 @@ internal static class CoverageExpansionTests
         {
             using var http = new HttpClient(handler);
             var reports = new List<double>();
-            var installerPath = await UpdateInstaller.DownloadAndVerifyAsync(
-                release,
-                http,
-                directory,
-                CancellationToken.None,
-                new UpdateFlowTests.ImmediateProgress(reports.Add));
-            True(File.Exists(installerPath));
-            // The progress window's bar follows the bytes, ending at the whole installer.
-            True(reports.Count > 0 && reports.Zip(reports.Skip(1)).All(pair => pair.First <= pair.Second));
-            Equal(1D, reports[^1]);
-            True(File.ReadAllBytes(installerPath).SequenceEqual(installerBytes));
-            Equal(4, handler.CallCount);
-
-            var badChecksum = Encoding.ASCII.GetBytes($"{new string('0', 64)}  {installerName}");
-            using var badHttp = new HttpClient(new StubHttpHandler((_, call, _) =>
-                Task.FromResult(call == 1
-                    ? BinaryResponse(badChecksum)
-                    : BinaryResponse(installerBytes))));
-            var badRelease = release with
+            string installerPath;
+            using (var verified = await UpdateInstaller.DownloadAndVerifyAsync(
+                       fixture.Release,
+                       http,
+                       directory,
+                       CancellationToken.None,
+                       new UpdateFlowTests.ImmediateProgress(reports.Add),
+                       fixture.PublicKey))
             {
-                Checksum = release.Checksum! with { Size = badChecksum.Length },
+                installerPath = verified.Path;
+                True(File.Exists(installerPath));
+                // The progress window's bar follows the bytes, ending at the whole installer.
+                True(reports.Count > 0 && reports.Zip(reports.Skip(1)).All(pair => pair.First <= pair.Second));
+                Equal(1D, reports[^1]);
+                Equal(6, handler.CallCount);
+
+                // While the verified installer is held, the checked file cannot be swapped: it can
+                // be read (Windows has to start it) but not written, replaced, renamed or deleted.
+                using (var reader = new FileStream(installerPath, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete))
+                {
+                    Equal(fixture.InstallerBytes.Length, (int)reader.Length);
+                }
+
+                static void Refused(Action change)
+                {
+                    try
+                    {
+                        change();
+                    }
+                    catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+                    {
+                        return;
+                    }
+
+                    throw new InvalidOperationException("The held installer could be changed.");
+                }
+
+                Refused(() => File.WriteAllText(installerPath, "swapped"));
+                Refused(() => File.Move(installerPath, installerPath + ".moved"));
+                Refused(() => File.Delete(installerPath));
+                var replacement = Path.Combine(directory, "replacement.exe");
+                File.WriteAllText(replacement, "swapped");
+                Refused(() => File.Move(replacement, installerPath, overwrite: true));
+                Refused(() => Directory.Move(directory, directory + ".moved"));
+                True(File.ReadAllBytes(replacement).Length > 0);
+                File.Delete(replacement);
+            }
+
+            True(File.ReadAllBytes(installerPath).SequenceEqual(fixture.InstallerBytes));
+            File.Delete(installerPath);
+
+            // The shipped key is not the one this fixture signed with, so the same assets are refused.
+            using (var shippedKeyHttp = fixture.Serve())
+            {
+                var unsigned = await ThrowsAsync<UpdateInstallException>(() => UpdateInstaller.DownloadAndVerifyAsync(
+                    fixture.Release,
+                    shippedKeyHttp,
+                    directory,
+                    CancellationToken.None));
+                Equal("The downloaded installer is not signed by the UsageAI release key.", unsigned.Message);
+            }
+
+            // A release edited by someone without the key: another installer with a checksum that
+            // matches it, under the original signature.
+            var otherBytes = Encoding.UTF8.GetBytes("an installer nobody signed");
+            var otherChecksum = Encoding.ASCII.GetBytes(SignedReleaseFixture.ChecksumLine(otherBytes, fixture.InstallerName));
+            var editedRelease = fixture.Release with
+            {
+                Installer = fixture.Release.Installer! with { Size = otherBytes.Length },
+                Checksum = fixture.Release.Checksum! with { Size = otherChecksum.Length },
             };
-            await ThrowsAsync<UpdateInstallException>(() => UpdateInstaller.DownloadAndVerifyAsync(
-                badRelease,
+            using (var editedHttp = fixture.Serve(checksum: otherChecksum, installer: otherBytes))
+            {
+                var edited = await ThrowsAsync<UpdateInstallException>(() => UpdateInstaller.DownloadAndVerifyAsync(
+                    editedRelease,
+                    editedHttp,
+                    directory,
+                    CancellationToken.None,
+                    releasePublicKey: fixture.PublicKey));
+                Equal("The downloaded installer is not signed by the UsageAI release key.", edited.Message);
+            }
+
+            // A signed installer republished under a later version's name is refused too: the
+            // name is part of what was signed.
+            using (var renamed = new SignedReleaseFixture("99.9.0", "synthetic verified installer"))
+            using (var renamedHttp = renamed.Serve(signature: fixture.SignatureBytes))
+            {
+                var replayed = await ThrowsAsync<UpdateInstallException>(() => UpdateInstaller.DownloadAndVerifyAsync(
+                    renamed.Release,
+                    renamedHttp,
+                    directory,
+                    CancellationToken.None,
+                    releasePublicKey: fixture.PublicKey));
+                Equal("The downloaded installer is not signed by the UsageAI release key.", replayed.Message);
+            }
+
+            var badChecksum = Encoding.ASCII.GetBytes($"{new string('0', 64)}  {fixture.InstallerName}");
+            using var badHttp = fixture.Serve(checksum: badChecksum);
+            var mismatch = await ThrowsAsync<UpdateInstallException>(() => UpdateInstaller.DownloadAndVerifyAsync(
+                fixture.Release with { Checksum = fixture.Release.Checksum! with { Size = badChecksum.Length } },
                 badHttp,
                 directory,
-                CancellationToken.None));
+                CancellationToken.None,
+                releasePublicKey: fixture.PublicKey));
+            Equal("The downloaded installer failed its SHA-256 verification.", mismatch.Message);
+
+            // Nothing a refused download left behind can be started later.
+            Equal(0, Directory.EnumerateFiles(directory, "UsageAI-*").Count());
+
+            // The key the app ships is a well-formed P-256 point, and garbage is never a signature.
+            Equal(64, Convert.FromBase64String(UpdateInstaller.ReleasePublicKey).Length);
+
+            // What scripts\sign-release.ps1 writes is what the app reads: this signature was made
+            // by the script with the release key, over a text fixture named as a version older
+            // than any release. A replaced key needs a new one made the same way.
+            var scriptSigned = Convert.FromHexString("4b26b71537b94fff3765b340bb34c9e3fc81dbda88c6a8a7bd067f57925ed903");
+            var scriptSignature = Convert.FromBase64String(
+                "o1fVpnfmgZmv4ZWFp04ec8bXvf1gD+BaYvrPpVcOoo1Ebna5IdwPU7CGzi1DG3YW4SHk3cnCdUl3zG8dOXtwYA==");
+            True(UpdateInstaller.IsSignedByReleaseKey(
+                scriptSigned,
+                "UsageAI-0.0.1-Setup.exe",
+                scriptSignature,
+                UpdateInstaller.ReleasePublicKey));
+            False(UpdateInstaller.IsSignedByReleaseKey(
+                scriptSigned,
+                "UsageAI-9.9.9-Setup.exe",
+                scriptSignature,
+                UpdateInstaller.ReleasePublicKey));
+            var hash = SHA256.HashData(fixture.InstallerBytes);
+            var signature = Convert.FromBase64String(Encoding.ASCII.GetString(fixture.SignatureBytes));
+            True(UpdateInstaller.IsSignedByReleaseKey(hash, fixture.InstallerName, signature, fixture.PublicKey));
+            False(UpdateInstaller.IsSignedByReleaseKey(hash, fixture.InstallerName, signature, UpdateInstaller.ReleasePublicKey));
+            False(UpdateInstaller.IsSignedByReleaseKey(hash, fixture.InstallerName, signature.AsSpan(0, 63), fixture.PublicKey));
+            False(UpdateInstaller.IsSignedByReleaseKey(hash, fixture.InstallerName, new byte[64], fixture.PublicKey));
+            False(UpdateInstaller.IsSignedByReleaseKey(hash, fixture.InstallerName, signature, "not base64"));
+            False(UpdateInstaller.IsSignedByReleaseKey(hash, fixture.InstallerName, signature, Convert.ToBase64String(new byte[64])));
+            False(UpdateInstaller.IsSignedByReleaseKey(hash, fixture.InstallerName, signature, Convert.ToBase64String(new byte[12])));
         }
         finally
         {
@@ -2793,24 +2976,35 @@ internal static class CoverageExpansionTests
         }
     }
 
+    /// <summary>
+    /// The key in scripts\install.ps1 is the one the app carries, and the installer the script
+    /// accepts without a signature is named by its full SHA-256. Skipped when the check runs
+    /// outside a checkout.
+    /// </summary>
+    public static Task TestInstallScriptCarriesReleaseKeyAsync()
+    {
+        var folder = new DirectoryInfo(AppContext.BaseDirectory);
+        while (folder is not null && !File.Exists(Path.Combine(folder.FullName, "UsageAI.sln")))
+        {
+            folder = folder.Parent;
+        }
+
+        var script = folder is null ? null : Path.Combine(folder.FullName, "scripts", "install.ps1");
+        if (script is null || !File.Exists(script))
+        {
+            return Task.CompletedTask;
+        }
+
+        var text = File.ReadAllText(script);
+        True(text.Contains($"$releaseKey = '{UpdateInstaller.ReleasePublicKey}'", StringComparison.Ordinal));
+        True(System.Text.RegularExpressions.Regex.IsMatch(text, @"\$unsignedReleases = @\{\s*('UsageAI-[0-9.]+-Setup\.exe' = '[0-9a-f]{64}'\s*)*\}"));
+        return Task.CompletedTask;
+    }
+
     public static async Task TestUpdateInstallerFailuresAsync()
     {
-        var installerName = "UsageAI-99.0.1-Setup.exe";
-        var installerBytes = Encoding.UTF8.GetBytes("synthetic installer");
-        var checksumBytes = Encoding.ASCII.GetBytes(
-            $"{Convert.ToHexString(SHA256.HashData(installerBytes)).ToLowerInvariant()}  {installerName}");
-        var release = new UpdateRelease(
-            "v99.0.1",
-            "99.0.1",
-            new Uri("https://github.com/VladiKogan/UsageAI/releases/tag/v99.0.1"),
-            new UpdateAsset(
-                installerName,
-                new Uri($"https://github.com/VladiKogan/UsageAI/releases/download/v99.0.1/{installerName}"),
-                installerBytes.Length),
-            new UpdateAsset(
-                $"{installerName}.sha256",
-                new Uri($"https://github.com/VladiKogan/UsageAI/releases/download/v99.0.1/{installerName}.sha256"),
-                checksumBytes.Length));
+        using var fixture = new SignedReleaseFixture("99.0.1", "synthetic installer");
+        var release = fixture.Release;
         var directory = Path.Combine(
             Path.GetTempPath(),
             "UsageAI.UpdateFailureTests",
@@ -2819,21 +3013,31 @@ internal static class CoverageExpansionTests
         {
             using var unusedHttp = new HttpClient(new StubHttpHandler((_, _, _) =>
                 throw new InvalidOperationException("No HTTP request was expected.")));
-            var missing = await ThrowsAsync<UpdateInstallException>(() =>
-                UpdateInstaller.DownloadAndVerifyAsync(
-                    release with { Checksum = null },
-                    unusedHttp,
-                    directory,
-                    CancellationToken.None));
-            Equal("This release does not include a verifiable Windows installer.", missing.Message);
+            foreach (var incomplete in new[] { release with { Checksum = null }, release with { Signature = null }, release with { Installer = null } })
+            {
+                var missing = await ThrowsAsync<UpdateInstallException>(() =>
+                    UpdateInstaller.DownloadAndVerifyAsync(
+                        incomplete,
+                        unusedHttp,
+                        directory,
+                        CancellationToken.None));
+                Equal("This release does not include a verifiable Windows installer.", missing.Message);
+            }
 
-            var invalidSize = await ThrowsAsync<UpdateInstallException>(() =>
-                UpdateInstaller.DownloadAndVerifyAsync(
-                    release with { Installer = release.Installer! with { Size = 0 } },
-                    unusedHttp,
-                    directory,
-                    CancellationToken.None));
-            Equal("The published update has an unexpected size.", invalidSize.Message);
+            foreach (var missized in new[]
+                     {
+                         release with { Installer = release.Installer! with { Size = 0 } },
+                         release with { Signature = release.Signature! with { Size = UpdateInstaller.MaximumSignatureBytes + 1 } },
+                     })
+            {
+                var invalidSize = await ThrowsAsync<UpdateInstallException>(() =>
+                    UpdateInstaller.DownloadAndVerifyAsync(
+                        missized,
+                        unusedHttp,
+                        directory,
+                        CancellationToken.None));
+                Equal("The published update has an unexpected size.", invalidSize.Message);
+            }
 
             var unsafeHandler = new StubHttpHandler((_, _, _) => Task.FromResult(
                 RedirectResponse("https://downloads.example.com/installer")));
@@ -2850,7 +3054,7 @@ internal static class CoverageExpansionTests
             }
 
             var wrongNameBytes = Encoding.ASCII.GetBytes(
-                $"{Convert.ToHexString(SHA256.HashData(installerBytes)).ToLowerInvariant()}  another.exe");
+                $"{Convert.ToHexString(SHA256.HashData(fixture.InstallerBytes)).ToLowerInvariant()}  another.exe");
             var wrongNameRelease = release with
             {
                 Checksum = release.Checksum! with { Size = wrongNameBytes.Length },
@@ -2869,6 +3073,29 @@ internal static class CoverageExpansionTests
                 Equal(1, wrongNameHandler.CallCount);
             }
 
+            // A signature asset that is not 64 bytes of Base64 stops the update before the
+            // installer is fetched.
+            foreach (var badSignature in new[]
+                     {
+                         Encoding.ASCII.GetBytes("not base64 !"),
+                         Encoding.ASCII.GetBytes(Convert.ToBase64String(new byte[63])),
+                         new byte[] { 0xff, 0xfe, 0x41, 0x41 },
+                     })
+            {
+                var badSignatureHandler = new StubHttpHandler((_, call, _) =>
+                    Task.FromResult(BinaryResponse(call == 1 ? fixture.ChecksumBytes : badSignature)));
+                using var badSignatureHttp = new HttpClient(badSignatureHandler);
+                var invalidSignature = await ThrowsAsync<UpdateInstallException>(() =>
+                    UpdateInstaller.DownloadAndVerifyAsync(
+                        release with { Signature = release.Signature! with { Size = badSignature.Length } },
+                        badSignatureHttp,
+                        directory,
+                        CancellationToken.None,
+                        releasePublicKey: fixture.PublicKey));
+                Equal("The published signature is invalid.", invalidSignature.Message);
+                Equal(2, badSignatureHandler.CallCount);
+            }
+
             using (var failedHttp = new HttpClient(new StubHttpHandler((_, _, _) =>
                        Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound)))))
             {
@@ -2881,12 +3108,19 @@ internal static class CoverageExpansionTests
                 Equal("GitHub did not return the requested update file.", notFound.Message);
             }
 
+            static Process NeverStarted(ProcessStartInfo _) => throw new InvalidOperationException("Nothing may be started.");
             var unverifiedPath = Path.Combine(directory, "not-an-installer.txt");
             Directory.CreateDirectory(directory);
             File.WriteAllText(unverifiedPath, "not executable");
-            Throws<UpdateInstallException>(() => UpdateInstaller.Launch(unverifiedPath));
+            Throws<UpdateInstallException>(() => UpdateInstaller.Launch(unverifiedPath, NeverStarted));
             Throws<UpdateInstallException>(() => UpdateInstaller.Launch(
-                Path.Combine(directory, "missing.exe")));
+                Path.Combine(directory, "missing.exe"),
+                NeverStarted));
+            using (var gone = new VerifiedInstaller(Path.Combine(directory, "missing.exe")))
+            {
+                Throws<UpdateInstallException>(() => UpdateInstaller.Launch(gone));
+            }
+
             Equal(0, Directory.EnumerateFiles(directory, "*.partial").Count());
         }
         finally
@@ -5436,6 +5670,45 @@ internal static class CoverageExpansionTests
                 using var currentProcess = Process.GetCurrentProcess();
                 processField.SetValue(null, currentProcess);
 
+                // The hub's token goes only to a port its own process listens on. This process
+                // does not listen on the synthetic port, so nothing is sent at all.
+                False(AgyUsageProbe.DefaultOwnsListeningPort(Environment.ProcessId, 51_234));
+                var unownedCalls = 0;
+                using (var unownedClient = new HttpClient(new StubHttpHandler((_, _, _) =>
+                       {
+                           unownedCalls++;
+                           return Task.FromResult(JsonResponse(HttpStatusCode.OK, quotaSummary));
+                       })))
+                {
+                    clientField.SetValue(null, unownedClient);
+                    Null(await InvokePrivateStaticTaskResultAsync<UsageSnapshot?>(
+                        typeof(AgyUsageProbe),
+                        "TryFetchFromHubAsync",
+                        CancellationToken.None));
+                    Equal(0, unownedCalls);
+                }
+
+                // Loopback requests never go through a proxy: with HTTP_PROXY set, .NET would send
+                // even http://127.0.0.1 there, and the hub's token with it.
+                static bool UsesProxy(HttpClient http) =>
+                    ((SocketsHttpHandler)typeof(HttpMessageInvoker)
+                        .GetField("_handler", BindingFlags.Instance | BindingFlags.NonPublic)!
+                        .GetValue(http)!).UseProxy;
+                using (var loopback = SecureHttp.CreateLoopbackClient(TimeSpan.FromSeconds(1)))
+                using (var remote = SecureHttp.CreateClient(TimeSpan.FromSeconds(1)))
+                {
+                    False(UsesProxy(loopback));
+                    True(UsesProxy(remote));
+                }
+
+                False(UsesProxy((HttpClient)typeof(AgyUsageProbe)
+                    .GetField("DiscoveredHubClient", BindingFlags.Static | BindingFlags.NonPublic)!
+                    .GetValue(null)!));
+
+                // From here the port counts as the hub's own, as a real hub's is.
+                AgyUsageProbe.OwnsListeningPort = (processId, port) =>
+                    processId == Environment.ProcessId && port == 51_234;
+
                 using (var noSummaryClient = new HttpClient(new StubHttpHandler((_, _, _) =>
                            Task.FromResult(new HttpResponseMessage(HttpStatusCode.ServiceUnavailable)))))
                 {
@@ -5496,6 +5769,7 @@ internal static class CoverageExpansionTests
             }
             finally
             {
+                AgyUsageProbe.OwnsListeningPort = AgyUsageProbe.DefaultOwnsListeningPort;
                 clientField.SetValue(null, previousClient);
                 processField.SetValue(null, previousProcess);
                 portField.SetValue(null, previousPort);

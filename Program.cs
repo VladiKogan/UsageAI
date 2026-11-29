@@ -150,13 +150,17 @@ internal static class Program
             ephemeral.Accounts.AddRange(settings.Accounts.Select(account => account.Clone()));
             ephemeral.ForgottenAccounts = settings.ForgottenAccounts;
             ephemeral.AccountsInitialized = true;
-            ephemeral.AskBeforeShowingNewAccounts = false;
+            ephemeral.AskBeforeShowingNewAccounts = settings.AskBeforeShowingNewAccounts;
             var manager = new AccountManager(ephemeral);
             manager.Scan(DateTimeOffset.UtcNow);
+            var accountFilter = ValueAfter(args, "--account");
+            // A folder still waiting for Show / Ignore is read only when --account names it: reading
+            // a login can start the provider's CLI on that folder's configuration, and a folder
+            // that merely appeared in the profile has not been confirmed as the user's.
             var clients = manager.CreateClients(CreateUsageClients())
                 .Where(candidate => ProviderKey.ProviderOf(candidate.Id).Equals(providerId, StringComparison.OrdinalIgnoreCase))
+                .Where(candidate => accountFilter is not null || ephemeral.FindAccount(candidate.Id) is not { Pending: true })
                 .ToArray();
-            var accountFilter = ValueAfter(args, "--account");
             if (accountFilter is not null)
             {
                 clients = clients

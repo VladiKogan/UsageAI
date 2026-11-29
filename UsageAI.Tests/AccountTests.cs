@@ -247,6 +247,11 @@ internal static class AccountTests
             Equal(string.Empty, AccountDiscovery.Slug("!!!"));
             Equal("$env:CODEX_HOME='C:\\it''s'; codex login", AccountCommands.SignIn("codex", "C:\\it's"));
             Equal("$env:CLAUDE_CONFIG_DIR='C:\\x'; claude", AccountCommands.SignIn("claude", "C:\\x"));
+            // PowerShell also ends a single-quoted string at the typographic quotes, which a folder
+            // name may hold: each is doubled, so the name cannot close the string and run as code.
+            Equal(
+                "$env:CLAUDE_CONFIG_DIR='C:\\.claude-a\u2019\u2019;calc;\u2018\u2018b\u201A\u201A\u201B\u201B'; claude",
+                AccountCommands.SignIn("claude", "C:\\.claude-a\u2019;calc;\u2018b\u201A\u201B"));
         }
         finally
         {
@@ -279,20 +284,39 @@ internal static class AccountTests
             var changes = 0;
             manager.AccountsChanged += (_, _) => changes++;
 
-            // The first scan shows what it finds, with one banner naming every login.
+            // The first scan asks about what it finds, like every later one: reading a login can
+            // start the provider's CLI on that folder's configuration, so a folder that merely
+            // appeared in the profile is not read until the user has said it is theirs.
             True(manager.ScanIfDue(DateTimeOffset.UtcNow));
             var workKey = ProviderKey.Compose("claude", ProviderKey.AccountIdFor(work));
             var account = settings.FindAccount(workKey)!;
-            False(account.Pending);
+            True(account.Pending);
+            False(settings.IsUnitVisible(workKey));
             Equal(AccountSource.Found, account.Source);
             Equal("work@example.com", account.Email);
             Equal(1, changes);
-            var banner = manager.Notices.Single();
-            Equal(AccountNoticeKind.FoundSeveral, banner.Kind);
-            Equal("Found 2 Claude accounts: me@example.com, work@example.com", banner.Message);
-            manager.Dismiss(banner);
+            var firstBanner = manager.Notices.Single();
+            Equal(AccountNoticeKind.NewAccount, firstBanner.Kind);
+            Equal("New Claude account found: work@example.com", firstBanner.Message);
+            manager.AnswerNewAccount(workKey, show: true);
+            True(settings.IsUnitVisible(workKey));
             Equal(0, manager.Notices.Count);
             True(settings.AccountsInitialized);
+
+            // With asking turned off, the first scan shows what it finds, with one banner naming every login.
+            var unasked = new AppSettings { IsEphemeral = true, AskBeforeShowingNewAccounts = false };
+            var unaskedManager = new AccountManager(
+                unasked,
+                profile,
+                providerId => Path.Combine(profile, providerId == "claude" ? ".claude" : ".codex"),
+                found => new StubClient(found.UnitKey));
+            Equal(1, unaskedManager.Scan(DateTimeOffset.UtcNow));
+            False(unasked.FindAccount(workKey)!.Pending);
+            var banner = unaskedManager.Notices.Single();
+            Equal(AccountNoticeKind.FoundSeveral, banner.Kind);
+            Equal("Found 2 Claude accounts: me@example.com, work@example.com", banner.Message);
+            unaskedManager.Dismiss(banner);
+            Equal(0, unaskedManager.Notices.Count);
             False(manager.ScanIfDue(DateTimeOffset.UtcNow.AddHours(1)));
 
             // Clients: the defaults, then one per extra folder.
@@ -825,15 +849,18 @@ internal static class AccountTests
                 showTrayIcon: false,
                 accounts: manager);
 
-            // The startup scan finds the second login, which joins the clients and the banner.
+            // The startup scan finds the second login, which joins the clients and waits behind
+            // its banner until it is answered; Show makes it a visible unit.
             Invoke(context, "ScanAccountsIfDue", true);
             Application.DoEvents();
             var workKey = ProviderKey.Compose("claude", ProviderKey.AccountIdFor(work));
             Equal(2, Field<IUsageClient[]>(context, "_clients").Length);
             var popup = Field<UsagePopupForm>(context, "_popup");
-            Equal(AccountNoticeKind.FoundSeveral, manager.Notices.Single().Kind);
+            Equal(AccountNoticeKind.NewAccount, manager.Notices.Single().Kind);
+            False(settings.IsUnitVisible(workKey));
             context.AnswerNotice(manager.Notices.Single(), primary: true);
             Equal(0, manager.Notices.Count);
+            True(settings.IsUnitVisible(workKey));
 
             // Show / Ignore on a later find.
             var side = Login(profile, ".claude-side", ".credentials.json");
@@ -1117,7 +1144,7 @@ internal static class AccountTests
             var text = File.ReadAllText(terminal.FilePath("claude-lab"));
             True(text.StartsWith(TerminalCommands.Marker + "\r\n", StringComparison.Ordinal));
             True(text.Contains("set \"CLAUDE_CONFIG_DIR=%USERPROFILE%\\.claude-lab\"\r\n", StringComparison.Ordinal));
-            True(text.Contains("\r\ncmd /d /c \"claude %*\"\r\n", StringComparison.Ordinal));
+            True(text.Contains("\r\ncmd /d /s /c ^\"claude %*^\"\r\n", StringComparison.Ordinal));
 
             // cmd never runs a claude.bat sitting in the current folder (a cloned repository) in
             // place of the CLI on the PATH; the setting stays inside setlocal.
@@ -1149,7 +1176,7 @@ internal static class AccountTests
             True(terminal.Create("codex", Path.Combine(root, ".codex-x"), "codex-x", null).Succeeded);
             var codexText = File.ReadAllText(terminal.FilePath("codex-x"));
             True(codexText.Contains("set \"CODEX_HOME=", StringComparison.Ordinal));
-            True(codexText.Contains("\r\ncmd /d /c \"\"C:\\Program Files\\codex\\codex.exe\" %*\"\r\n", StringComparison.Ordinal));
+            True(codexText.Contains("\r\ncmd /d /s /c ^\"\"C:\\Program Files\\codex\\codex.exe\" %*^\"\r\n", StringComparison.Ordinal));
             cli = null;
             True(terminal.Create("claude", team, "claude-none", null).Problem!.Contains("CLI was not found", StringComparison.Ordinal));
 
@@ -1178,6 +1205,52 @@ internal static class AccountTests
                 True(process.WaitForExit(15_000));
                 True(output.Contains($"HOME=[{endToEndHome}]", StringComparison.OrdinalIgnoreCase), output);
                 True(output.Contains("ARGS=[exec \"two words\"]", StringComparison.Ordinal), output);
+            }
+
+            // A quoted argument stays one argument whatever it holds. The command line once sat
+            // inside plain quotes, which left each quoted argument outside quotes for cmd, so the
+            // text after an ampersand ran as a second command.
+            var marker = Path.Combine(root, "ran-as-a-command.txt");
+            var hostile = new ProcessStartInfo("cmd.exe")
+            {
+                Arguments = $"/d /c \"\"{terminal.FilePath("codex-e2e")}\" -p \"one & echo x>\"{marker}\" & two | three\"\"",
+                CreateNoWindow = true,
+                RedirectStandardOutput = true,
+                UseShellExecute = false,
+            };
+            hostile.Environment["USERPROFILE"] = profile;
+            hostile.Environment.Remove("CODEX_HOME");
+            using (var process = Process.Start(hostile)!)
+            {
+                var output = process.StandardOutput.ReadToEnd();
+                True(process.WaitForExit(15_000));
+                True(output.Contains("ARGS=[-p \"one & echo x>\"", StringComparison.Ordinal), output);
+                False(File.Exists(marker), output);
+            }
+
+            // So does a CLI under a folder with an ampersand in its name, with and without arguments.
+            var ampersandLauncher = Path.Combine(root, "R&D", "zzcli.cmd");
+            Directory.CreateDirectory(Path.GetDirectoryName(ampersandLauncher)!);
+            File.Copy(launcher, ampersandLauncher);
+            cli = $"\"{ampersandLauncher}\"";
+            True(terminal.Create("codex", endToEndHome, "codex-amp", null).Succeeded);
+            foreach (var (arguments, expected) in new[] { (" exec \"a & b\"", "ARGS=[exec \"a & b\"]"), (string.Empty, "ARGS=[]") })
+            {
+                var ampersand = new ProcessStartInfo("cmd.exe")
+                {
+                    Arguments = $"/d /c \"\"{terminal.FilePath("codex-amp")}\"{arguments}\"",
+                    CreateNoWindow = true,
+                    RedirectStandardOutput = true,
+                    UseShellExecute = false,
+                    WorkingDirectory = root,
+                };
+                ampersand.Environment["USERPROFILE"] = profile;
+                ampersand.Environment.Remove("CODEX_HOME");
+                using var process = Process.Start(ampersand)!;
+                var output = process.StandardOutput.ReadToEnd();
+                True(process.WaitForExit(15_000));
+                True(output.Contains($"HOME=[{endToEndHome}]", StringComparison.OrdinalIgnoreCase), output);
+                True(output.Contains(expected, StringComparison.Ordinal), output);
             }
 
             cli = "claude";
@@ -1243,7 +1316,7 @@ internal static class AccountTests
             False(terminal.Refresh("claude", other, "claude-missing"));
             False(terminal.Refresh("claude", other, "claude"));
             Equal(1, manager.RefreshTerminalCommands());
-            True(File.ReadAllText(terminal.FilePath("claude-side")).Contains("\r\ncmd /d /c \"claude %*\"\r\n", StringComparison.Ordinal));
+            True(File.ReadAllText(terminal.FilePath("claude-side")).Contains("\r\ncmd /d /s /c ^\"claude %*^\"\r\n", StringComparison.Ordinal));
 
             // The popup's names are decided by provider: Claude Code reads as Claude, GitHub
             // Copilot as Copilot only in the headline, and every other name is left as it is.
