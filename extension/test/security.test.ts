@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
 import https from "node:https";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -169,6 +169,11 @@ test("bounded files, executable lookup, and minimal child environments", async (
     const executablePath = path.join(directory, executableName);
     await writeFile(executablePath, "fixture", "utf8");
     process.env.PATH = `relative${path.delimiter}\"${directory}\"`;
+    if (process.platform !== "win32") {
+      // Outside Windows a file without its execute bit is not a command, and a new file has none.
+      assert.equal(await findExecutable([executableName]), undefined);
+      await chmod(executablePath, 0o755);
+    }
     assert.equal(await findExecutable([executableName]), executablePath);
 
     process.env.USAGEAI_TEST_SECRET = "must-not-leak";
