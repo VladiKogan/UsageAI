@@ -11,7 +11,15 @@ internal sealed record UpdateRelease(
     string Version,
     Uri ReleasePageUrl,
     UpdateAsset? Installer,
-    UpdateAsset? Checksum);
+    UpdateAsset? Checksum,
+    UpdateAsset? Signature = null)
+{
+    /// <summary>
+    /// True when the release carries everything an in-app install checks: the installer, its
+    /// published SHA-256 and the release key's signature over both.
+    /// </summary>
+    public bool CanInstall => Installer is not null && Checksum is not null && Signature is not null;
+}
 
 internal sealed record UpdateCheckResult(bool Succeeded, UpdateRelease? Release);
 
@@ -128,8 +136,10 @@ internal static class UpdateChecker
 
         var expectedInstallerName = $"UsageAI-{version}-Setup.exe";
         var expectedChecksumName = $"{expectedInstallerName}.sha256";
+        var expectedSignatureName = $"{expectedInstallerName}.sig";
         UpdateAsset? installer = null;
         UpdateAsset? checksum = null;
+        UpdateAsset? signature = null;
 
         if (root.TryGetProperty("assets", out var assetsElement) &&
             assetsElement.ValueKind == JsonValueKind.Array)
@@ -150,6 +160,10 @@ internal static class UpdateChecker
                 {
                     checksum = asset;
                 }
+                else if (asset.Name.Equals(expectedSignatureName, StringComparison.Ordinal))
+                {
+                    signature = asset;
+                }
             }
         }
 
@@ -162,7 +176,7 @@ internal static class UpdateChecker
             releasePage = candidatePage;
         }
 
-        return new UpdateRelease(tag, parsedVersion.ToString(), releasePage, installer, checksum);
+        return new UpdateRelease(tag, parsedVersion.ToString(), releasePage, installer, checksum, signature);
     }
 
     private static bool HasValidReleaseTag(JsonElement root)

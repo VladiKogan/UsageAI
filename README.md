@@ -46,9 +46,9 @@ You can also browse the complete **[Releases page](https://github.com/VladiKogan
 irm https://raw.githubusercontent.com/VladiKogan/UsageAI/main/scripts/install.ps1 | iex
 ```
 
-It downloads the Setup.exe below, checks it against its published SHA-256, installs it silently
-(Windows asks for administrator approval) and starts UsageAI. [Read the script](scripts/install.ps1)
-first if you like.
+It downloads the Setup.exe below, checks it against its published SHA-256 and the UsageAI release
+key's signature, installs it silently (Windows asks for administrator approval) and starts UsageAI.
+[Read the script](scripts/install.ps1) first if you like.
 
 | | |
 | --- | --- |
@@ -138,8 +138,8 @@ show several accounts, side by side:
 
 - **Already have the logins?** UsageAI finds folders in your user folder whose name starts with
   `.claude` or `.codex`, such as `.claude-work` or `.codex2` (the folders `CLAUDE_CONFIG_DIR` /
-  `CODEX_HOME` point your CLI at), at startup and once a day. Anywhere else, use
-  **Add account… → Use a login folder I already have**.
+  `CODEX_HOME` point your CLI at), at startup and once a day, and asks before showing or reading
+  each one. Anywhere else, use **Add account… → Use a login folder I already have**.
 - **New subscription?** **Add account… → Sign in to another account** runs the official
   `claude auth login` or `codex login` into a new folder such as `%USERPROFILE%\.claude-work`, so
   your terminal can use it too: `$env:CLAUDE_CONFIG_DIR='C:\Users\you\.claude-work'; claude`.
@@ -378,9 +378,21 @@ foreach ($file in $portable, "installer\Output\UsageAI-$version-Setup.exe") {
 }
 ```
 
+**Sign both Windows assets with the release key:**
+
+```powershell
+.\scripts\sign-release.ps1 -KeyPath <release key file> -File $portable, "installer\Output\UsageAI-$version-Setup.exe"
+```
+
+This writes a `.sig` beside each file. The app and `scripts\install.ps1` install only a `Setup.exe`
+whose signature matches the public key they carry, so someone who can edit a GitHub release but
+does not hold the key file cannot publish an installer they accept. The key file is not in this
+repository; a fork that publishes its own releases makes its own with `-NewKey` and replaces
+`ReleasePublicKey` in `Services\UpdateInstaller.cs` and `$releaseKey` in `scripts\install.ps1`.
+
 Releases are built and checked locally, then uploaded manually to GitHub Releases as
 `UsageAI-<version>-Setup.exe`, `UsageAI-<version>-portable.exe`, the separately versioned editor VSIX,
-and their `.sha256` files. The GitHub `Build` workflow only restores, builds and tests — it never publishes.
+their `.sha256` files and the two `.sig` files. The GitHub `Build` workflow only restores, builds and tests — it never publishes.
 
 </details>
 

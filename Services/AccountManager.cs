@@ -109,8 +109,12 @@ internal sealed class AccountManager
 
     /// <summary>
     /// Lists the profile once for <c>.claude…</c> / <c>.codex…</c> login folders and adds the new
-    /// ones. The first scan shows them all (they are the user's own) with one banner per provider
-    /// that has several; later ones wait for Show / Ignore unless the user turned that off.
+    /// ones, which wait for Show / Ignore unless the user turned that off. The first scan asks too:
+    /// reading a login can start the provider's CLI on that folder's own configuration, so a folder
+    /// that merely appeared in the profile (an extracted archive, a restored backup) is never read
+    /// before the user has said it is theirs. Only a folder an inherited variable names shows at
+    /// once on the first run. Whatever the first scan showed without asking is named in one banner
+    /// per provider that has several.
     /// With automatic scanning off, only an inherited folder is offered, plus the first-run bookkeeping.
     /// </summary>
     public int Scan(DateTimeOffset nowUtc)
@@ -121,10 +125,11 @@ internal sealed class AccountManager
         // A folder an inherited CLAUDE_CONFIG_DIR / CODEX_HOME names is found like any other login
         // folder (the main tile always reads the standard folder). It is offered even with the
         // profile listing off, since the variable itself names it.
+        var inherited = _inheritedLogins();
         var found = (_settings.FindAccountsAutomatically
                 ? AccountDiscovery.Scan(_userProfile, excluded)
                 : Array.Empty<FoundLogin>())
-            .Concat(_inheritedLogins())
+            .Concat(inherited)
             .DistinctBy(login => login.Folder, StringComparer.OrdinalIgnoreCase)
             .ToArray();
         foreach (var login in found)
@@ -149,7 +154,12 @@ internal sealed class AccountManager
                 Organization = identity?.OrganizationName,
             };
             account.DuplicateOf = DuplicateOf(login.ProviderId, identity, exceptKey: key);
-            account.Pending = !firstRun && _settings.AskBeforeShowingNewAccounts && account.DuplicateOf is null;
+            // On the first run a folder the user's own CLAUDE_CONFIG_DIR / CODEX_HOME names is theirs
+            // by that variable and shows at once. A folder only found in the profile listing never
+            // does: it waits for an answer on the first scan as on every later one.
+            var namedByVariable = firstRun && inherited.Any(named =>
+                named.Folder.Equals(login.Folder, StringComparison.OrdinalIgnoreCase));
+            account.Pending = _settings.AskBeforeShowingNewAccounts && account.DuplicateOf is null && !namedByVariable;
             _settings.Accounts.Add(account);
             added.Add(account);
         }
@@ -162,7 +172,7 @@ internal sealed class AccountManager
         if (firstRun)
         {
             foreach (var provider in added
-                         .Where(account => account.DuplicateOf is null)
+                         .Where(account => account.DuplicateOf is null && !account.Pending)
                          .GroupBy(account => account.ProviderId, StringComparer.OrdinalIgnoreCase))
             {
                 var labels = new List<string>();

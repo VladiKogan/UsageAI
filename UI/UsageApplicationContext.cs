@@ -49,8 +49,8 @@ internal sealed class UsageApplicationContext : ApplicationContext
     private bool _isExiting;
     private bool _disposed;
     private bool _updateCheckRunning;
-    private readonly Func<UpdateRelease, IProgress<double>?, CancellationToken, Task<string>> _downloadInstaller;
-    private readonly Func<string, Process> _launchInstaller;
+    private readonly Func<UpdateRelease, IProgress<double>?, CancellationToken, Task<VerifiedInstaller>> _downloadInstaller;
+    private readonly Func<VerifiedInstaller, Process> _launchInstaller;
     private UpdateHandoffResult? _updateResult;
     private UpdateProgressForm? _updateWindow;
 
@@ -89,8 +89,8 @@ internal sealed class UsageApplicationContext : ApplicationContext
         bool answerRelaunch = true,
         ProviderIncidentService? incidents = null,
         UpdateHandoffResult? updateResult = null,
-        Func<UpdateRelease, IProgress<double>?, CancellationToken, Task<string>>? downloadInstaller = null,
-        Func<string, Process>? launchInstaller = null,
+        Func<UpdateRelease, IProgress<double>?, CancellationToken, Task<VerifiedInstaller>>? downloadInstaller = null,
+        Func<VerifiedInstaller, Process>? launchInstaller = null,
         AccountManager? accounts = null)
     {
         _settings = settings;
@@ -992,7 +992,7 @@ internal sealed class UsageApplicationContext : ApplicationContext
     /// </summary>
     private async Task PromptForUpdateAsync(UpdateRelease release, IWin32Window? owner)
     {
-        var canInstall = release.Installer is not null && release.Checksum is not null;
+        var canInstall = release.CanInstall;
         var accepted = PromptDialog.Ask(
             owner,
             "UsageAI update",
@@ -1035,7 +1035,9 @@ internal sealed class UsageApplicationContext : ApplicationContext
 
         try
         {
-            var installerPath = await _downloadInstaller(release, progress, _shutdown.Token);
+            // Held until this method ends, which is when Setup has exited or this copy is closing:
+            // the checked file cannot be swapped under the elevation prompt or under Setup.
+            using var verifiedInstaller = await _downloadInstaller(release, progress, _shutdown.Token);
             if (_isExiting)
             {
                 return;
@@ -1052,7 +1054,7 @@ internal sealed class UsageApplicationContext : ApplicationContext
             Process installer;
             try
             {
-                installer = _launchInstaller(installerPath);
+                installer = _launchInstaller(verifiedInstaller);
             }
             catch (UpdateInstallException)
             {

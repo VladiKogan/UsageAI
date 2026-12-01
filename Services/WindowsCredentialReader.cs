@@ -8,10 +8,20 @@ internal static class WindowsCredentialReader
 {
     private const uint GenericCredentialType = 1;
 
-    public static IReadOnlyList<string> FindGenericPasswords(string servicePrefix)
+    public static IReadOnlyList<string> FindGenericPasswords(string servicePrefix) =>
+        FindGenericCredentials(servicePrefix).Select(credential => credential.Password).ToArray();
+
+    /// <summary>
+    /// Every generic credential saved as <c>&lt;servicePrefix&gt;/&lt;account&gt;</c>, with the
+    /// account it was saved under, which for some tools names the host the secret belongs to.
+    /// </summary>
+    public static IReadOnlyList<(string Account, string Password)> FindGenericCredentials(string servicePrefix)
     {
+        var prefix = $"{servicePrefix}/";
         return FindGenericPasswords($"{servicePrefix}*", targetName =>
-            targetName.StartsWith($"{servicePrefix}/", StringComparison.OrdinalIgnoreCase));
+                targetName.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+            .Select(credential => (credential.TargetName[prefix.Length..], credential.Password))
+            .ToArray();
     }
 
     public static IReadOnlyList<string> FindKeyringPasswords(string serviceName)
@@ -50,11 +60,11 @@ internal static class WindowsCredentialReader
         return passwords.ToArray();
     }
 
-    private static List<string> FindGenericPasswords(
+    private static List<(string TargetName, string Password)> FindGenericPasswords(
         string? filter,
         Func<string, bool> matchesTarget)
     {
-        var passwords = new List<string>();
+        var passwords = new List<(string TargetName, string Password)>();
         if (!CredEnumerate(filter, 0, out var count, out var credentials))
         {
             return passwords;
@@ -89,7 +99,7 @@ internal static class WindowsCredentialReader
                     var password = DecodePassword(bytes);
                     if (!string.IsNullOrWhiteSpace(password))
                     {
-                        passwords.Add(password);
+                        passwords.Add((targetName, password));
                     }
                 }
                 finally

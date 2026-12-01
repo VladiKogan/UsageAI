@@ -439,8 +439,15 @@ internal sealed partial class TerminalCommands
     /// folder was gone before the CLI started, so the default login answered instead. <c>call</c>
     /// fails too, since the npm launcher's own <c>goto</c> trick unwinds every batch level and
     /// <c>call</c> expands <c>%</c> in arguments a second time. The child inherits the variables
-    /// as its starting environment, which nothing in it can undo. The outer quotes keep
-    /// <c>cmd /c</c> from stripping the quotes of an absolute CLI path.
+    /// as its starting environment, which nothing in it can undo.
+    /// </para>
+    /// <para>
+    /// The quotes around the child's command are written <c>^"</c>, with <c>/s</c>. A plain
+    /// <c>"</c> there opens a quoted run in this file's own parser, which turns the quoting of
+    /// everything after it inside out: a CLI path's own quotes, and each quoted argument in
+    /// <c>%*</c>, ended up outside quotes, so <c>-p "a &amp; b"</c> ran <c>b</c> as a second
+    /// command. Escaped, the two quotes are ordinary characters here, the arguments keep the
+    /// quoting they arrived with, and <c>/s</c> has the child strip exactly that outer pair.
     /// </para>
     /// </summary>
     private string? Contents(string providerId, string loginFolder)
@@ -458,7 +465,7 @@ internal sealed partial class TerminalCommands
             .Append("setlocal\r\n")
             .Append("set \"NoDefaultCurrentDirectoryInExePath=1\"\r\n")
             .Append("set \"").Append(AccountDiscovery.FolderVariable(providerId)).Append('=').Append(folderText).Append("\"\r\n")
-            .Append("cmd /d /c \"").Append(cliText).Append(" %*\"\r\n")
+            .Append("cmd /d /s /c ^\"").Append(cliText).Append(" %*^\"\r\n")
             .ToString();
     }
 

@@ -40,7 +40,10 @@ If a provider secret may have been exposed, revoke or rotate it with that provid
   inherited one. Folders are found by one non-recursive listing of `%USERPROFILE%` for names that
   start with `.claude` / `.codex` and that hold that provider's credential file, from an inherited
   `CLAUDE_CONFIG_DIR` / `CODEX_HOME`, or chosen by the user, and must be absolute and local (no
-  UNC). Who is signed in is read from local files only (`.claude.json`'s `oauthAccount`, the email
+  UNC). A folder found by the listing is not read for usage, and no CLI is started on it, until the
+  user answers **Show**, on the first scan as on later ones (unless "ask before showing" is turned
+  off): the provider's CLI treats the folder as its configuration, so a folder that merely appeared
+  in the profile could otherwise make it run what that configuration names. Who is signed in is read from local files only (`.claude.json`'s `oauthAccount`, the email
   in Codex's `id_token`) and kept as a hash plus the email, for labels. When a Claude login cannot
   be read, `.claude.json` is checked for a `primaryApiKey` only to say the login was switched to
   API billing; whether one exists is all that is used, and the key is never kept, sent or shown.
@@ -52,10 +55,14 @@ If a provider secret may have been exposed, revoke or rotate it with that provid
   OAuth exchange, refreshes or writes a token, or changes which account a CLI uses by default. A
   sign-in that does not finish removes the folder only when that attempt created it. UsageAI deletes
   a login folder only when the user removes an account UsageAI created, after a confirmation that
-  names the path, or answers yes to the uninstaller's question listing those folders.
+  names the path, or answers yes to the uninstaller's question listing those folders. The
+  uninstaller runs with administrator rights and reads that list from the user's own data folder,
+  so it offers only folders directly inside the user profile whose names start with `.claude` or
+  `.codex`; any other path in the list is ignored and left in place.
 - An account's terminal command is a `.cmd` file UsageAI writes to `%LOCALAPPDATA%\UsageAI\bin`
-  (added once to the user's PATH) that sets `CLAUDE_CONFIG_DIR` / `CODEX_HOME` and starts the CLI.
-  It holds no credential, and UsageAI replaces or deletes only files that start with its marker
+  (added once to the user's PATH) that sets `CLAUDE_CONFIG_DIR` / `CODEX_HOME` and starts the CLI,
+  passing its arguments on with the quoting they arrived with, so text inside a quoted argument is
+  never run as a command. It holds no credential, and UsageAI replaces or deletes only files that start with its marker
   line. To list commands the user made themselves, each account scan (and **Rescan**, but not a
   startup with automatic finding off) reads the `.cmd`, `.bat` and `.ps1` files of at most 16 KB in
   the PATH's local folders; shares and mapped network drives are skipped. Only the line that sets
@@ -64,8 +71,10 @@ If a provider secret may have been exposed, revoke or rotate it with that provid
   never changed.
 - GitHub Copilot tokens are sent only to the GitHub service that issued them: `api.github.com` for
   github.com and `api.<host>` for a GitHub Enterprise Cloud host (`*.ghe.com`), as named by the
-  credential file the token came from. A token for any other host, such as a self-hosted GitHub
-  Enterprise Server, is not used.
+  credential file the token came from, or by the account a Windows Credential Manager entry was
+  saved under (`copilot-cli/<host URL>:<login>`). A token for any other host, such as a self-hosted
+  GitHub Enterprise Server, is not used, and neither is one saved under a host UsageAI cannot read
+  as a DNS name, such as a single-label server name.
 - With "Show provider incidents" on (the default), the tray app reads the providers' public status
   pages at most every five minutes: `status.claude.com`, `www.githubstatus.com` and
   `status.openai.com`. These requests carry no credential, cookie or account identifier, go through
@@ -88,7 +97,9 @@ If a provider secret may have been exposed, revoke or rotate it with that provid
   each with stdin closed, bounded output and runtime, a minimal environment, and cleanup restricted to
   the exact process tree UsageAI created. The hub is reached over plain HTTP on 127.0.0.1 only, gated
   by a random token UsageAI mints per session and sends on every call; no other endpoint may be
-  plaintext. That token is supplied to the child both in its environment and as `--csrf_token`,
+  plaintext. The tray app sends that token only while the child it started is the process listening
+  on the port, which it re-reads before the first call of every start and every refresh, and its
+  loopback requests never go through a proxy, whatever `HTTP_PROXY` or the system proxy says. That token is supplied to the child both in its environment and as `--csrf_token`,
   because CLI builds from September 2026 onwards read only the latter. The command-line form is
   visible to local process listings, and to any process-creation auditing or endpoint agent that
   records command lines, so unlike the environment form it can reach a log on disk. This is how
@@ -118,6 +129,30 @@ is generated per session and never persisted by the extension, with the same com
 session-scoped grant described above. The extension applies the same bounded
 official-`agy` handling and never sends its output to the dashboard webview except after it has been
 reduced to ordinary quota metadata.
+
+## Updates and installers
+
+- An in-app update is installed only when three things hold: the installer's SHA-256 matches the
+  checksum published with the release, the checksum and the installer's file name carry the
+  signature of the UsageAI release key (ECDSA P-256; the app carries the public half), and the
+  user approved the update. The private half of the key is not on GitHub, so someone who can edit
+  a release but does not hold the key cannot publish an installer the app accepts, and because the
+  file name is signed, an installer signed as one version is refused under another's name. A
+  release without a signature is offered only as a link to its page. `scripts/install.ps1` applies
+  the same checks; the one installer published before releases were signed is accepted by its
+  exact SHA-256 instead.
+- The signature says the release came from the key holder. It does not make the installer
+  Authenticode-signed, so Windows still shows "Unknown publisher" on the elevation prompt.
+- The downloaded installer lives in the user's own folder. From the moment it is checked until
+  Setup exits (or UsageAI closes for the update), UsageAI keeps it open in a mode that lets Windows
+  run it but lets nothing write to it, replace it, rename it or delete it, so the file that is
+  started is the file that was checked. The install script does the same.
+- Setup runs with administrator rights, so it finds nothing through the `PATH` and passes nothing
+  through a shell: it looks for the .NET Desktop Runtime on disk where .NET registers its install
+  folder, and downloads the runtime itself over HTTPS from Microsoft's `aka.ms` address when it is
+  missing.
+- Run from an administrator PowerShell, the install script starts UsageAI through Explorer, so the
+  tray app and the provider CLIs it launches run without administrator rights.
 
 ## Local state
 

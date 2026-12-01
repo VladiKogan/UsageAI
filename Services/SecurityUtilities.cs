@@ -23,10 +23,21 @@ internal static class SecureHttp
 {
     public const int MaxJsonResponseBytes = 1_048_576;
 
-    public static HttpClient CreateClient(TimeSpan timeout)
+    public static HttpClient CreateClient(TimeSpan timeout) => CreateClient(timeout, useProxy: true);
+
+    /// <summary>
+    /// A client for a server on this machine's loopback address. It never uses a proxy: with
+    /// <c>HTTP_PROXY</c> set (or a system proxy without the local-address bypass) .NET sends even
+    /// <c>http://127.0.0.1</c> requests to the proxy, which would hand it the loopback token the
+    /// request carries and let it answer in the local server's place.
+    /// </summary>
+    public static HttpClient CreateLoopbackClient(TimeSpan timeout) => CreateClient(timeout, useProxy: false);
+
+    private static HttpClient CreateClient(TimeSpan timeout, bool useProxy)
     {
         var handler = new SocketsHttpHandler
         {
+            UseProxy = useProxy,
             AllowAutoRedirect = false,
             AutomaticDecompression = DecompressionMethods.None,
             ConnectTimeout = TimeSpan.FromSeconds(10),

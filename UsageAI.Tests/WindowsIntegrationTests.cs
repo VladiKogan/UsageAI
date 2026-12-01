@@ -182,6 +182,8 @@ internal static class WindowsIntegrationTests
         using var keyring = TemporaryGenericCredential.Create(service, keyringSecret);
 
         True(WindowsCredentialReader.FindGenericPasswords(prefix).Contains(genericSecret));
+        // The account a secret was saved under comes back with it: for Copilot it names the host.
+        True(WindowsCredentialReader.FindGenericCredentials(prefix).Contains(("account", genericSecret)));
         True(WindowsCredentialReader.FindKeyringPasswords(service).Contains(keyringSecret));
         return Task.CompletedTask;
     }

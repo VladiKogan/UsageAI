@@ -22,6 +22,69 @@ The project follows [Semantic Versioning](https://semver.org/).
   window. The popup now closes once the focus has arrived; the account banner's link to Settings
   opened the same way and is fixed with it.
 
+### Security
+
+- **Updates are installed only when signed with the UsageAI release key.** An update was checked
+  against a SHA-256 published in the same GitHub release as the installer, so anyone able to edit
+  a release could replace both and every copy would have installed the result with administrator
+  rights. Each installer now also carries a signature made with a key that is not on GitHub, over
+  its checksum and its file name; the app and the PowerShell install script refuse an installer
+  without a valid one, and a release that has none is offered only as a link to its page. Because
+  the name is signed, an older signed installer cannot be republished as a newer version. This is
+  not Authenticode signing: Windows still names an unknown publisher on its prompt.
+- **A checked installer can no longer be swapped before it runs.** The download sits in your own
+  folder, and between the checksum and Windows' administrator prompt nothing stopped another
+  program running as you from replacing it. UsageAI now checks the file through a handle it keeps
+  open until Setup has finished, which lets Windows run the file but lets nothing write to it,
+  replace it, rename it or delete it. The install script holds its download the same way.
+- **Setup no longer runs anything it finds through the PATH.** To see whether the .NET Desktop
+  Runtime was installed, Setup ran `dotnet` by name with administrator rights, and on a computer
+  without .NET that search reached folders any program of yours can write to; the runtime download
+  went through a PowerShell command line built from the TEMP path. Setup now looks for the runtime
+  on disk where .NET registers it and downloads it itself, with no child process and no shell.
+- **The uninstaller deletes only login folders UsageAI could have created.** Its offer to delete
+  the folders of accounts you signed in to from UsageAI read their paths from a file in your data
+  folder and, after a Yes, deleted whatever was listed with administrator rights. It now offers
+  only folders directly inside your user profile whose names start with `.claude` or `.codex`,
+  and ignores every other line. A login folder you created somewhere else is kept.
+- **The install script no longer leaves UsageAI running as administrator.** Run from an
+  administrator PowerShell, the one-line installer started the tray app with that shell's rights,
+  and the provider CLIs it launches from your PATH inherited them. It now starts UsageAI through
+  Explorer, as the signed-in user.
+- **A Copilot token saved for another GitHub host is no longer sent to github.com.** Tokens the
+  Copilot CLI keeps in Windows Credential Manager were all tried against `api.github.com`, though
+  each is saved under the host it belongs to, and so was a token filed in `apps.json` under a
+  server name without a dot. A token now goes to the host its entry names, as tokens read from
+  files already did, and one for a host UsageAI cannot name is left out. The editor extension
+  applies the same rule to the files it reads.
+- **A quoted argument to an account's terminal command is no longer run as a command.** The
+  command UsageAI writes for an account, such as `claude-work`, handed its arguments to the CLI
+  through a line whose quoting turned every quoted argument inside out, so
+  `claude-work -p "a & b"` ran `b` as a second command, and a CLI installed under a folder with
+  `&` in its name started the wrong file. Arguments now arrive with the quoting they were typed
+  with. Existing commands are rewritten at the next account scan or **Rescan**.
+- **A login folder UsageAI finds is not read until you say Show, on the first scan too.** The
+  first scan after installing showed every `.claude…` or `.codex…` folder in your profile at
+  once, and reading a login can start the provider's CLI on that folder's own configuration, so a
+  folder that merely appeared there, from an extracted archive or a restored backup, could make
+  the CLI run what its configuration names without a click. Found folders now wait behind the
+  Show / Ignore banner from the start; a folder your own `CLAUDE_CONFIG_DIR` or `CODEX_HOME`
+  names still shows at once on a first run, and `--diagnose` reads a waiting folder only when
+  `--account` names it. Accounts you already see are unchanged.
+- **Requests to Antigravity on this computer never go through a proxy.** With `HTTP_PROXY` set,
+  UsageAI's requests to the local Antigravity server and to `agy` went to the proxy like any
+  other, which handed it the local access token and let it answer in their place. Loopback
+  requests now always connect directly.
+- **UsageAI's own `agy` server gets its token only while it owns its port.** UsageAI picks a free
+  loopback port, starts `agy` on it and began asking at once, before `agy` had opened the port, so
+  another account on the same computer that opened it first would have been sent the token. The
+  port's owner is now checked before the first request of every start and every refresh, as it
+  already was for servers UsageAI finds.
+- **The sign-in line copied for an account is safe to paste for any folder name.** The PowerShell
+  line quoted the folder with `'` and doubled only that character, but PowerShell also closes
+  such a string at the curly quotes a folder name may contain, after which the rest of the name
+  would have run as commands. All five quote characters are doubled now.
+
 ## [0.21.0] - 2026-11-14
 
 ### Added

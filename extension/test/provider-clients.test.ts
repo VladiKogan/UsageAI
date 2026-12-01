@@ -22,7 +22,7 @@ import {
 } from "../src/providers/claude";
 import { CodexUsageClient, jwtExpiryMs, parseCodexHttpSnapshot, readCodexHttpCredentials } from "../src/providers/codex";
 import { userHome } from "../src/security";
-import { addTokensFromValue, CopilotUsageClient, hostFromKey, subscriptionEndedMessage, userEndpointFor } from "../src/providers/copilot";
+import { addTokensFromValue, CopilotUsageClient, hostFromKey, namesUnreadableHost, subscriptionEndedMessage, userEndpointFor } from "../src/providers/copilot";
 import {
   agyHubArguments,
   agyOwnedEnvironment,
@@ -502,15 +502,22 @@ test("Copilot sends each token only to its own GitHub and names an ended subscri
   assert.equal(hostFromKey("https://octocorp.ghe.com:dev", true), "octocorp.ghe.com");
   assert.equal(hostFromKey("settings.panel", false), undefined);
   assert.equal(hostFromKey("first", true), undefined);
+  // A key written as a host that cannot be read as one is not github.com's.
+  assert.equal(namesUnreadableHost("ghes:Iv1Example"), true);
+  assert.equal(namesUnreadableHost("https://ghes/"), true);
+  assert.equal(namesUnreadableHost("github.com:Ov23liExample"), false);
+  assert.equal(namesUnreadableHost("settings.panel"), false);
 
   const tokens = new Set<string>();
   addTokensFromValue(tokens, {
     "github.com:Ov23liExample": { user: "dev", oauth_token: "gh-token" },
     "octocorp.ghe.com:Iv1Example": { user: "dev", oauth_token: "ghe-token" },
     "github.mycorp.com": { user: "dev", oauth_token: "ghes-token" },
-    nested: { copilotTokens: { "https://second.ghe.com:dev": "ghe-cli-token", plain: "plain-token" } },
+    "ghes:Iv1Example": { user: "dev", oauth_token: "single-label-token" },
+    nested: { copilotTokens: { "https://second.ghe.com:dev": "ghe-cli-token", "https://ghes:dev": "single-label-cli-token", plain: "plain-token" } },
   }, 0);
-  // The self-hosted Enterprise Server token is left out rather than sent to github.com.
+  // The self-hosted Enterprise Server tokens are left out rather than sent to github.com, a server
+  // known only by a single-label name included.
   assert.deepEqual([...tokens], ["gh-token", "ghe-token", "ghe-cli-token", "plain-token"]);
 
   const oldToken = process.env.COPILOT_GITHUB_TOKEN;

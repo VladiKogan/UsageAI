@@ -9,14 +9,48 @@ namespace UsageAI.Services;
 internal sealed class UpdateInstallException(string message) : Exception(message);
 
 /// <summary>
+/// An installer that passed its checks, held open so it stays the file that was checked. The
+/// handle shares reading only: until it is disposed no other process can write to the file,
+/// delete it or rename it, and Windows can still start it. The download folder is the user's
+/// own, so without the handle anything running as the user could swap the file between the
+/// check and the elevation prompt.
+/// </summary>
+internal sealed class VerifiedInstaller : IDisposable
+{
+    private readonly FileStream? _pin;
+
+    internal VerifiedInstaller(string path, FileStream? pin = null)
+    {
+        Path = path;
+        _pin = pin;
+    }
+
+    public string Path { get; }
+
+    public void Dispose() => _pin?.Dispose();
+}
+
+/// <summary>
 /// Downloads the exact installer assets advertised by the pinned UsageAI GitHub repository,
-/// follows only GitHub's known release-asset redirects, and verifies the published SHA-256 before
-/// allowing Windows to execute the installer.
+/// follows only GitHub's known release-asset redirects, and verifies the published SHA-256 and
+/// the release key's signature before allowing Windows to execute the installer.
 /// </summary>
 internal static class UpdateInstaller
 {
     internal const long MaximumInstallerBytes = 128L * 1024 * 1024;
     internal const int MaximumChecksumBytes = 4_096;
+    internal const int MaximumSignatureBytes = 4_096;
+
+    /// <summary>
+    /// The public half of the release key (ECDSA P-256, X then Y), which scripts\sign-release.ps1
+    /// signs every installer with. The private half is never in the repository or on GitHub, so
+    /// someone who can edit a release still cannot make an installer this copy accepts.
+    /// scripts\install.ps1 carries the same key.
+    /// </summary>
+    internal const string ReleasePublicKey =
+        "3iNO0IJ6ZVG/ZNKSkB+weD3hKl60fiRlt0H+HqrdlGOswHrQt1dlshCUSKBf4WrpiRaflwGiBNMdC8ttR1Kunw==";
+
+    private const int SignatureBytes = 64;
 
     private const int MaximumRedirects = 5;
     private static readonly TimeSpan DownloadTimeout = TimeSpan.FromMinutes(5);
@@ -36,7 +70,7 @@ internal static class UpdateInstaller
     /// </summary>
     internal const string InstallerArguments = "/VERYSILENT /NORESTART /CLOSEAPPLICATIONS /RESTARTAPPLICATIONS";
 
-    public static async Task<string> DownloadAndVerifyAsync(
+    public static async Task<VerifiedInstaller> DownloadAndVerifyAsync(
         UpdateRelease release,
         IProgress<double>? progress,
         CancellationToken cancellationToken)
@@ -52,25 +86,29 @@ internal static class UpdateInstaller
     }
 
     /// <param name="progress">Receives the share of the installer downloaded so far, 0 to 1.</param>
-    internal static async Task<string> DownloadAndVerifyAsync(
+    /// <param name="releasePublicKey">The key the signature must match; the release key unless a check supplies its own.</param>
+    internal static async Task<VerifiedInstaller> DownloadAndVerifyAsync(
         UpdateRelease release,
         HttpClient client,
         string updateDirectory,
         CancellationToken cancellationToken,
-        IProgress<double>? progress = null)
+        IProgress<double>? progress = null,
+        string? releasePublicKey = null)
     {
         ArgumentNullException.ThrowIfNull(release);
         ArgumentNullException.ThrowIfNull(client);
 
         var installer = release.Installer;
         var checksum = release.Checksum;
-        if (installer is null || checksum is null)
+        var signature = release.Signature;
+        if (installer is null || checksum is null || signature is null)
         {
             throw new UpdateInstallException("This release does not include a verifiable Windows installer.");
         }
 
         if (installer.Size is <= 0 or > MaximumInstallerBytes ||
-            checksum.Size is <= 0 or > MaximumChecksumBytes)
+            checksum.Size is <= 0 or > MaximumChecksumBytes ||
+            signature.Size is <= 0 or > MaximumSignatureBytes)
         {
             throw new UpdateInstallException("The published update has an unexpected size.");
         }
@@ -81,6 +119,7 @@ internal static class UpdateInstaller
             $"UsageAI-{release.Version}-Setup-{Guid.NewGuid():N}.exe");
         var partialPath = $"{finalPath}.partial";
 
+        FileStream? pin = null;
         try
         {
             var checksumBytes = await DownloadBytesAsync(
@@ -89,19 +128,43 @@ internal static class UpdateInstaller
                 MaximumChecksumBytes,
                 cancellationToken);
             var expectedHash = ParseChecksum(checksumBytes, installer.Name);
+            var signatureBytes = ParseSignature(await DownloadBytesAsync(
+                client,
+                signature,
+                MaximumSignatureBytes,
+                cancellationToken));
 
             await DownloadFileAsync(client, installer, partialPath, progress, cancellationToken);
-            var actualHash = await ComputeSha256Async(partialPath, cancellationToken);
+            File.Move(partialPath, finalPath);
+
+            // Checked through the handle that stays open: once it is held nothing else can
+            // change the file, so what is hashed here is what Windows is later asked to run.
+            // Someone already holding the file open for writing makes this open fail instead.
+            pin = new FileStream(
+                finalPath,
+                FileMode.Open,
+                FileAccess.Read,
+                FileShare.Read,
+                bufferSize: 81_920,
+                FileOptions.Asynchronous | FileOptions.SequentialScan);
+            var actualHash = await SHA256.HashDataAsync(pin, cancellationToken);
             if (!CryptographicOperations.FixedTimeEquals(expectedHash, actualHash))
             {
                 throw new UpdateInstallException("The downloaded installer failed its SHA-256 verification.");
             }
 
-            File.Move(partialPath, finalPath);
-            return finalPath;
+            if (!IsSignedByReleaseKey(actualHash, installer.Name, signatureBytes, releasePublicKey ?? ReleasePublicKey))
+            {
+                throw new UpdateInstallException("The downloaded installer is not signed by the UsageAI release key.");
+            }
+
+            var verified = new VerifiedInstaller(finalPath, pin);
+            pin = null;
+            return verified;
         }
         catch (UpdateInstallException)
         {
+            pin?.Dispose();
             DeleteBestEffort(partialPath);
             DeleteBestEffort(finalPath);
             throw;
@@ -112,14 +175,56 @@ internal static class UpdateInstaller
                                               or OperationCanceledException
                                               or CryptographicException)
         {
+            pin?.Dispose();
             DeleteBestEffort(partialPath);
             DeleteBestEffort(finalPath);
             throw new UpdateInstallException("The update could not be downloaded and verified.");
         }
     }
 
-    /// <summary>Starts the verified installer elevated and returns it, so its exit can be watched.</summary>
-    public static Process Launch(string installerPath) => Launch(installerPath, Process.Start);
+    /// <summary>
+    /// True when <paramref name="signature"/> is the key's signature over the installer's
+    /// checksum line, <c>&lt;lower-case SHA-256&gt;  &lt;file name&gt;</c>. The name is part of
+    /// what is signed, so an installer signed as one version is refused under another's name.
+    /// </summary>
+    internal static bool IsSignedByReleaseKey(
+        ReadOnlySpan<byte> installerHash,
+        string installerName,
+        ReadOnlySpan<byte> signature,
+        string publicKey)
+    {
+        try
+        {
+            var point = Convert.FromBase64String(publicKey);
+            if (point.Length != SignatureBytes || signature.Length != SignatureBytes)
+            {
+                return false;
+            }
+
+            using var key = ECDsa.Create(new ECParameters
+            {
+                Curve = ECCurve.NamedCurves.nistP256,
+                Q = new ECPoint { X = point[..(SignatureBytes / 2)], Y = point[(SignatureBytes / 2)..] },
+            });
+            var message = Encoding.ASCII.GetBytes(
+                $"{Convert.ToHexString(installerHash).ToLowerInvariant()}  {installerName}");
+            return key.VerifyData(message, signature, HashAlgorithmName.SHA256);
+        }
+        catch (Exception exception) when (
+            exception is FormatException or CryptographicException or PlatformNotSupportedException)
+        {
+            // A key that is not a point on the curve verifies nothing; Windows reports one as
+            // an unsupported curve rather than a cryptographic error.
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Starts the verified installer elevated and returns it, so its exit can be watched. Keep
+    /// <paramref name="installer"/> undisposed until the installer exits: Setup reads its files
+    /// out of the same executable while it runs.
+    /// </summary>
+    public static Process Launch(VerifiedInstaller installer) => Launch(installer.Path, Process.Start);
 
     internal static Process Launch(
         string installerPath,
@@ -176,7 +281,7 @@ internal static class UpdateInstaller
 
             if (memory.Length + read > maximumBytes)
             {
-                throw new UpdateInstallException("The published checksum is unexpectedly large.");
+                throw new UpdateInstallException("A published update file is unexpectedly large.");
             }
 
             await memory.WriteAsync(buffer.AsMemory(0, read), cancellationToken);
@@ -184,7 +289,7 @@ internal static class UpdateInstaller
 
         if (memory.Length != asset.Size)
         {
-            throw new UpdateInstallException("The published checksum download was incomplete.");
+            throw new UpdateInstallException("A published update file download was incomplete.");
         }
 
         return memory.ToArray();
@@ -298,6 +403,27 @@ internal static class UpdateInstaller
         }
     }
 
+    /// <summary>The 64-byte signature a <c>.sig</c> asset holds as Base64 text.</summary>
+    private static byte[] ParseSignature(byte[] contents)
+    {
+        if (contents.Any(value => value > 0x7f))
+        {
+            throw new UpdateInstallException("The published signature is invalid.");
+        }
+
+        try
+        {
+            var signature = Convert.FromBase64String(Encoding.ASCII.GetString(contents).Trim());
+            return signature.Length == SignatureBytes
+                ? signature
+                : throw new UpdateInstallException("The published signature is invalid.");
+        }
+        catch (FormatException)
+        {
+            throw new UpdateInstallException("The published signature is invalid.");
+        }
+    }
+
     private static byte[] ParseChecksum(byte[] contents, string expectedFileName)
     {
         if (contents.Any(value => value > 0x7f))
@@ -322,20 +448,6 @@ internal static class UpdateInstaller
         {
             throw new UpdateInstallException("The published checksum is invalid.");
         }
-    }
-
-    private static async Task<byte[]> ComputeSha256Async(
-        string path,
-        CancellationToken cancellationToken)
-    {
-        await using var stream = new FileStream(
-            path,
-            FileMode.Open,
-            FileAccess.Read,
-            FileShare.Read,
-            bufferSize: 81_920,
-            FileOptions.Asynchronous | FileOptions.SequentialScan);
-        return await SHA256.HashDataAsync(stream, cancellationToken);
     }
 
     private static bool IsRedirect(HttpStatusCode statusCode) => statusCode is

@@ -562,8 +562,11 @@ export function commandWithEnvironment(
   command: string,
   platform: NodeJS.Platform = process.platform,
 ): string {
+  // PowerShell ends a single-quoted string at the typographic quotes U+2018, U+2019, U+201A and
+  // U+201B as well as at ', and all five are legal in a folder name, so each is doubled: a folder
+  // named with one cannot close the string and have the rest of its name run when the line is pasted.
   return platform === "win32"
-    ? `$env:${name}='${value.replaceAll("'", "''")}'; ${command}`
+    ? `$env:${name}='${value.replace(/['‘’‚‛]/g, "$&$&")}'; ${command}`
     : `${name}='${value.replaceAll("'", "'\\''")}' ${command}`;
 }
 

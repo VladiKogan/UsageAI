@@ -119,8 +119,8 @@ Claude Code and Codex can show more than one account, each on a card of its own 
   `.claude-work` or `.claude2`) that hold a `.credentials.json`, and `.codex…` folders that hold an
   `auth.json`, are found
   when the extension starts, once a day, and when you run **UsageAI: Rescan Accounts**. This is
-  one listing of the home folder, never a search. On the first run the logins already there are
-  shown at once; one found later is shown only after you answer **Show** (or **Ignore**).
+  one listing of the home folder, never a search. A found login is shown, and read, only after
+  you answer **Show** (or **Ignore**), on the first run too.
 - **Added by you.** **UsageAI: Add Account…** (also under the dashboard's **Accounts** button) either signs in
   to another account with the provider's own CLI (`claude auth login --claudeai` or `codex login`)
   in an editor terminal, into a new folder such as `~/.claude-work` that your own CLI can use

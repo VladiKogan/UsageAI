@@ -347,10 +347,19 @@ export class AccountService {
     await this.readInputs();
     const firstRun = this.state === undefined;
     if (firstRun) {
-      // A fresh install or an upgrade: the logins already here are the user's own, so they show at
-      // once with one message instead of a question each.
+      // A fresh install or an upgrade. A folder the user's own CLAUDE_CONFIG_DIR / CODEX_HOME names
+      // is theirs by that variable and shows at once, with one message. A folder only found in the
+      // home listing is asked about, as on every later scan: reading a login can start the
+      // provider's CLI on that folder's configuration, so a folder that merely appeared there (an
+      // extracted archive, a restored backup) is not read before the user has said it is theirs.
+      const named = new Set(inherited.map((folder) => folder.id));
       const preview = resolveAccounts({ ...this.input, state: { shown: [], ignored: [] } });
-      this.state = { shown: preview.pending.map((entry) => entry.id), ignored: [], lastScanAt: this.now(), standardMain: true };
+      this.state = {
+        shown: preview.pending.filter((entry) => named.has(entry.id)).map((entry) => entry.id),
+        ignored: [],
+        lastScanAt: this.now(),
+        standardMain: true,
+      };
     } else {
       const state = this.currentState();
       // The one-time move: the login the main card showed through an inherited variable stays shown.

@@ -117,6 +117,7 @@ internal static class Program
         ("Claude web fallback HTTP flows", CoverageExpansionTests.TestClaudeWebHttpAsync),
         ("release update HTTP handling", CoverageExpansionTests.TestUpdateCheckerHttpAsync),
         ("verified update installer download", CoverageExpansionTests.TestUpdateInstallerAsync),
+        ("the install script carries the release key", CoverageExpansionTests.TestInstallScriptCarriesReleaseKeyAsync),
         ("update installer rejects unsafe and malformed assets", CoverageExpansionTests.TestUpdateInstallerFailuresAsync),
         ("provider parser edge cases", CoverageExpansionTests.TestProviderParserEdgesAsync),
         ("corrupt local state recovery", CoverageExpansionTests.TestCorruptLocalStateAsync),
