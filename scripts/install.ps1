@@ -26,9 +26,8 @@ function Install-UsageAI {
     $releaseKey = '3iNO0IJ6ZVG/ZNKSkB+weD3hKl60fiRlt0H+HqrdlGOswHrQt1dlshCUSKBf4WrpiRaflwGiBNMdC8ttR1Kunw=='
 
     # Installers published before releases were signed, accepted by their exact SHA-256 instead.
-    $unsignedReleases = @{
-        'UsageAI-0.21.0-Setup.exe' = '0daf7450c5e26f3621cc142d3a58b99783c02d5fd0441184ccc391c6e38e42fa'
-    }
+    # None since 0.22.0, the first signed release: every installer now needs its signature.
+    $unsignedReleases = @{}
 
     if ($env:OS -ne 'Windows_NT' -or -not [Environment]::Is64BitOperatingSystem) {
         throw 'UsageAI needs 64-bit Windows 10 or 11.'
