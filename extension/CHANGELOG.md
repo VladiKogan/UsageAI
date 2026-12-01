@@ -20,6 +20,23 @@
   the PowerShell line doubled only `'` inside its quoted folder, but PowerShell also closes such
   a string at the curly quotes a folder name may contain. All five quote characters are doubled
   now.
+- **A repository's settings can no longer turn on the GitHub CLI fallback or change which
+  providers are read.** `usageai.enableGitHubCliFallback` and `usageai.providers` could be set in
+  a folder's `.vscode/settings.json`, which the editor applies even in Restricted Mode, so
+  opening a repository could make UsageAI run `gh auth token` without your say. Both are now
+  settings of your own (application scope), like `usageai.accounts`. A value you kept in a
+  workspace file is ignored from now on: set it in your user settings instead.
+- **UsageAI's own `agy` server gets its token only while it owns its port.** The extension picks
+  a free loopback port, starts `agy` on it and began asking at once, before `agy` had opened the
+  port, so another account on the same computer that opened it first would have been sent the
+  token. The port's owner is now checked before the first request of every start and every
+  refresh, as it already was for servers UsageAI finds, and as the desktop app does.
+- **A local Antigravity token goes only to the process that 127.0.0.1 reaches.** Before sending
+  a local server its token UsageAI checked that the server's process held the port number, but
+  one number can be held by two programs on different addresses, a server on `[::1]` or on every
+  address and another program on `127.0.0.1`, and every request goes to `127.0.0.1`. A port now
+  counts only when the process listens on `127.0.0.1` itself, or on every address with nobody
+  else on that one.
 
 ## 0.1.27
 

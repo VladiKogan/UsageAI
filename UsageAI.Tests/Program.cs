@@ -158,6 +158,7 @@ internal static class Program
         ("diagnostics name the account, never its token", AccountTests.TestAccountDiagnosticsAsync),
         ("add account dialog signs in, adds a folder or re-authenticates", AccountTests.TestAddAccountDialogAsync),
         ("forgotten and duplicate accounts stay right, and retries wait their turn", AccountTests.TestAccountReviewFixesAsync),
+        ("a found folder that repeats someone is still asked about before it is read", AccountTests.TestDuplicateFoldersStillAskAsync),
         ("terminal commands start a CLI on one login folder", AccountTests.TestTerminalCommandsAsync),
         ("your own terminal commands are found for their login folder", AccountTests.TestUserTerminalCommandsAreFoundAsync),
         ("the main login is the standard folder; an inherited one is found and migrated", AccountTests.TestStandardFolderAndMigrationAsync),

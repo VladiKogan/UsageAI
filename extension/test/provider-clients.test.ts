@@ -36,6 +36,9 @@ import {
   ownProcessLines,
   parseAntigravityProcessLines,
   parseCodeAssist,
+  loopbackPorts,
+  ownsLoopbackPort,
+  parseLsofListeningPorts,
   parseNetstatListeningPorts,
   parseProcNetListeners,
   procListeningPorts,
@@ -1088,13 +1091,20 @@ test("netstat listening ports stay bound to the owning process", () => {
     "  TCP    127.0.0.1:5010         127.0.0.1:5011         ESTABLISHED     42",
     "  UDP    127.0.0.1:5004         *:*                                    42",
     "  TCP    127.0.0.1:0            0.0.0.0:0              LISTENING       42",
+    "  TCP    0.0.0.0:5020           0.0.0.0:0              LISTENING       42",
+    "  TCP    [::]:5020              [::]:0                 LISTENING       42",
+    "  TCP    0.0.0.0:5021           0.0.0.0:0              LISTENING       42",
+    "  TCP    127.0.0.1:5021         0.0.0.0:0              LISTENING       99",
+    "  TCP    192.168.1.10:5022      0.0.0.0:0              LISTENING       42",
     "garbage",
   ].join("\r\n");
 
-  // Only this process's listeners, de-duplicated, IPv6 included, and never a port that is
-  // merely connected or owned by someone else.
-  assert.deepEqual(parseNetstatListeningPorts(stdout, 42), [5001, 5003]);
-  assert.deepEqual(parseNetstatListeningPorts(stdout, 99), [5002]);
+  // Only this process's listeners that 127.0.0.1 reaches, de-duplicated, and never a port that is
+  // merely connected or owned by someone else. A listener on [::1] alone (5003) is not reachable
+  // at 127.0.0.1, where every request goes, so whoever held 127.0.0.1:5003 would get its token; the
+  // same holds for one on every address (5021) while another process sits on 127.0.0.1 itself.
+  assert.deepEqual(parseNetstatListeningPorts(stdout, 42), [5001, 5020]);
+  assert.deepEqual(parseNetstatListeningPorts(stdout, 99), [5002, 5021]);
   assert.deepEqual(parseNetstatListeningPorts(stdout, 7), []);
   assert.deepEqual(parseNetstatListeningPorts("", 42), []);
 
@@ -1105,6 +1115,51 @@ test("netstat listening ports stay bound to the owning process", () => {
     "  TCP    127.0.0.1:5006         127.0.0.1:5007         HERGESTELLT     42",
   ].join("\r\n");
   assert.deepEqual(parseNetstatListeningPorts(german, 42), [5005]);
+});
+
+test("a loopback port belongs to a process only when 127.0.0.1 reaches it alone", async () => {
+  const own = (port: number, scope: "loopback" | "any") => ({ port, scope, owned: true });
+  const other = (port: number, scope: "loopback" | "any") => ({ port, scope, owned: false });
+  assert.deepEqual(loopbackPorts([
+    own(5001, "loopback"), own(5001, "loopback"),
+    own(5002, "any"),
+    // Another process on 127.0.0.1 takes the connection from a listener on every address.
+    own(5003, "any"), other(5003, "loopback"),
+    // The other way round this process keeps it.
+    own(5004, "loopback"), other(5004, "any"),
+    // Two processes on the same address: nobody can say which one answers.
+    own(5005, "any"), other(5005, "any"),
+    own(5006, "loopback"), other(5006, "loopback"),
+    other(5007, "loopback"),
+  ]), [5001, 5002, 5004]);
+  assert.deepEqual(loopbackPorts([]), []);
+
+  // lsof names the address too: 127.0.0.1 and every address count, [::1] and a LAN address do not.
+  assert.deepEqual(parseLsofListeningPorts([
+    "COMMAND   PID USER   FD   TYPE DEVICE SIZE/OFF NODE NAME",
+    "agy     4242   me   12u  IPv4 0x1      0t0  TCP 127.0.0.1:49201 (LISTEN)",
+    "agy     4242   me   13u  IPv6 0x2      0t0  TCP [::1]:49202 (LISTEN)",
+    "agy     4242   me   14u  IPv6 0x3      0t0  TCP *:49203 (LISTEN)",
+    "agy     4242   me   15u  IPv4 0x4      0t0  TCP 192.168.1.10:49204 (LISTEN)",
+    "agy     4242   me   16u  IPv4 0x5      0t0  TCP 127.0.0.1:49201 (LISTEN)",
+    "agy     4242   me   17u  IPv4 0x6      0t0  TCP 127.0.0.1:49205->127.0.0.1:50000 (ESTABLISHED)",
+  ].join("\n")), [49201, 49203]);
+  assert.deepEqual(parseLsofListeningPorts(""), []);
+
+  // UsageAI's own hub is sent its token only while its child holds the port, as a discovered hub is.
+  const asked: number[] = [];
+  const ports = async (pid: number) => {
+    asked.push(pid);
+    return [51234];
+  };
+  assert.equal(await ownsLoopbackPort(4242, 51234, ports), true);
+  assert.equal(await ownsLoopbackPort(4242, 51235, ports), false);
+  assert.deepEqual(asked, [4242, 4242]);
+  // A child that never started has no pid, and a lookup that fails owns nothing.
+  assert.equal(await ownsLoopbackPort(undefined, 51234, ports), false);
+  assert.equal(await ownsLoopbackPort(4242, 0, ports), false);
+  assert.equal(await ownsLoopbackPort(4242, 51234, async () => { throw new Error("netstat missing"); }), false);
+  assert.deepEqual(asked, [4242, 4242]);
 });
 
 test("Antigravity discovery binds tokens to revalidated process-owned ports", async () => {
@@ -1330,6 +1385,29 @@ test("Linux /proc reads join socket inodes to the pid and fall back only when th
   assert.deepEqual(await procListeningPorts(8, proc), []);
   // With neither socket table readable the caller must try lsof instead.
   await assert.rejects(procListeningPorts(7, { ...proc, readFile: async () => { throw new Error("masked"); } }), /unreadable/);
+
+  // Address and port together. C033: this pid on [::1] only, which 127.0.0.1 does not reach. C034:
+  // this pid on every address while another process holds 127.0.0.1. C035: this pid on every
+  // address, IPv6 table, nobody else. C036: this pid on 127.0.0.1 as an IPv4-mapped address.
+  const row = (address: string, port: string, inode: number) =>
+    `   0: ${address}:${port} ${"0".repeat(address.length)}:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 ${inode} 1`;
+  const header = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode";
+  const tables: Record<string, string> = {
+    "/proc/net/tcp": [header, row("0100007F", "C031", 41001), row("0100007F", "C034", 51000)].join("\n"),
+    "/proc/net/tcp6": [
+      header,
+      row("00000000000000000000000001000000", "C033", 41010),
+      row("00000000000000000000000000000000", "C034", 41011),
+      row("00000000000000000000000000000000", "C035", 41012),
+      row("0000000000000000FFFF00000100007F", "C036", 41013),
+    ].join("\n"),
+  };
+  const mixed = {
+    readFile: async (file: string) => tables[file] ?? "",
+    readdir: async () => ["3", "4", "5", "6", "7"],
+    readlink: async (link: string) => `socket:[${41001 + [0, 9, 10, 11, 12][Number(link.split("/").pop()) - 3]!}]`,
+  };
+  assert.deepEqual(await procListeningPorts(7, mixed), [0xC031, 0xC035, 0xC036]);
 });
 
 test("Linux listening ports are read from /proc without lsof", () => {
@@ -1341,7 +1419,19 @@ test("Linux listening ports are read from /proc without lsof", () => {
     "   3: short row",
   ].join("\n");
   // 0xC031 = 49201 is LISTEN; the 01 row is an established connection; inode 0 is unusable.
-  assert.deepEqual([...parseProcNetListeners(table)], [["41001", 49201]]);
+  assert.deepEqual(parseProcNetListeners(table), [{ inode: "41001", port: 49201, scope: "loopback" }]);
+  // Every address answers 127.0.0.1 as well; ::1 and a LAN address never do.
+  assert.deepEqual(parseProcNetListeners([
+    "header",
+    "   0: 00000000:1F90 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 41004 1",
+    "   1: 00000000000000000000000001000000:1F91 00000000000000000000000000000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 41005 1",
+    "   2: 0A01A8C0:1F92 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 41006 1",
+    "   3: 7F000001:1F93 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 41007 1",
+    "   4: 000000:1F94 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 41008 1",
+  ].join("\n")), [
+    { inode: "41004", port: 8080, scope: "any" },
+    { inode: "41007", port: 8083, scope: "loopback" },
+  ]);
 });
 
 test("Gemini prefers a running agy hub over the Antigravity process probe", async () => {

@@ -4,6 +4,11 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+
+# dnx downloads the collector on every run, here and on the build server, and runs it with whatever
+# the session can reach. An exact version means a newer upload is never run unseen; raise it by hand
+# after looking at the release, since nothing else in the repository tracks it.
+$coverageTool = 'dotnet-coverage@18.12.0'
 $coveragePath = Join-Path ([System.IO.Path]::GetTempPath()) "UsageAI.coverage.$PID.cobertura.xml"
 
 try {
@@ -13,7 +18,7 @@ try {
     }
 
     $testCommand = 'dotnet run --project .\UsageAI.Tests\UsageAI.Tests.csproj -c Debug --no-build'
-    dnx --yes dotnet-coverage -- collect -f cobertura -o $coveragePath $testCommand
+    dnx --yes $coverageTool -- collect -f cobertura -o $coveragePath $testCommand
     if ($LASTEXITCODE -ne 0) {
         throw "Desktop coverage collection failed."
     }

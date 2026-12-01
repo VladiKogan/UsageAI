@@ -379,6 +379,15 @@ internal static class AccountTests
             manager.Scan(DateTimeOffset.UtcNow);
             Equal(null, settings.FindAccount(workKey));
 
+            // The copy repeated that account, so it was never asked about. It is not read in its
+            // place: it waits for its own answer.
+            Equal(null, copyAccount.DuplicateOf);
+            True(copyAccount.Pending);
+            False(settings.IsUnitVisible(copyAccount.UnitKey));
+            Equal(copyAccount.UnitKey, manager.Notices.Single().UnitKey);
+            manager.Dismiss(manager.Notices.Single());
+            True(copyAccount.Hidden);
+
             // A folder now signed in to someone else gets its own banner.
             manager.NotifyIdentityChanged("claude", "me@example.com", "team@example.com");
             Equal(@"The Claude login in %USERPROFILE%\.claude is now team@example.com (was me@example.com).", manager.Notices.Single().Message);
@@ -1852,6 +1861,102 @@ internal static class AccountTests
             UsageHistoryStore.Clear();
             SnapshotCache.Clear();
             File.Delete(AppPaths.AlertStateFile);
+        }
+        finally
+        {
+            TryDelete(profile);
+        }
+
+        return Task.CompletedTask;
+    }
+
+    /// <summary>
+    /// A found folder is read only after the user said Show. A folder that repeats someone
+    /// already shown has nothing to answer, so it must be asked about when it stops repeating
+    /// them, and a folder still waiting can never be the one another repeats.
+    /// </summary>
+    public static Task TestDuplicateFoldersStillAskAsync()
+    {
+        var profile = NewDirectory("gate");
+        try
+        {
+            var defaultClaude = Login(profile, ".claude", ".credentials.json");
+            File.WriteAllText(Path.Combine(profile, ".claude.json"), ClaudeJson("me@example.com", "org-0", "Personal"));
+            var settings = new AppSettings { IsEphemeral = true };
+            var manager = new AccountManager(settings, profile, providerId => Path.Combine(profile, "." + providerId), account => new StubClient(account.UnitKey));
+            string Key(string folder) => ProviderKey.Compose("claude", ProviderKey.AccountIdFor(folder));
+            bool Read(string key) => settings.IsUnitVisible(key) &&
+                manager.CreateClients(Array.Empty<IUsageClient>()).Any(client => client.Id == key);
+
+            // Two folders that appeared together, both claiming one made-up person: each is asked
+            // about. The second used to become a silent duplicate of the first, still unanswered.
+            var first = Login(profile, ".claude-a", ".credentials.json");
+            var second = Login(profile, ".claude-b", ".credentials.json");
+            foreach (var folder in new[] { first, second })
+            {
+                File.WriteAllText(Path.Combine(folder, ".claude.json"), ClaudeJson("guest@example.com", "org-7", "Guest"));
+            }
+
+            Equal(2, manager.Scan(DateTimeOffset.UtcNow));
+            True(settings.FindAccount(Key(first))!.Pending);
+            True(settings.FindAccount(Key(second))!.Pending);
+            Equal(null, settings.FindAccount(Key(second))!.DuplicateOf);
+            Equal(2, manager.Notices.Count(notice => notice.Kind == AccountNoticeKind.NewAccount));
+
+            // Forgetting the first, the cautious answer, leaves the second waiting and unread.
+            Equal(null, manager.Remove(Key(first), deleteCreatedFolder: false));
+            True(settings.FindAccount(Key(second))!.Pending);
+            False(Read(Key(second)));
+            Equal(Key(second), manager.Notices.Single().UnitKey);
+
+            // Shown, the second is the person; the first, found again by hand, would repeat it.
+            manager.AnswerNewAccount(Key(second), show: true);
+            True(Read(Key(second)));
+            Equal("Already shown as guest@example.com.", manager.AddFolder("claude", first, AccountSource.Added, null).Problem);
+
+            // A folder that copies the main login's person is a duplicate from the start and was
+            // never asked about. When the main login becomes someone else it waits for an answer
+            // instead of being read.
+            var copy = Login(profile, ".claude-copy", ".credentials.json");
+            File.WriteAllText(Path.Combine(copy, ".claude.json"), ClaudeJson("me@example.com", "org-0", "Personal"));
+            manager.Scan(DateTimeOffset.UtcNow);
+            Equal("me@example.com", settings.FindAccount(Key(copy))!.DuplicateOf);
+            False(settings.FindAccount(Key(copy))!.Pending);
+            File.WriteAllText(Path.Combine(profile, ".claude.json"), ClaudeJson("new@example.com", "org-5", "New"));
+            settings.EnsureAccount("claude").Identity = AccountDiscovery.ReadIdentity("claude", defaultClaude, profile)!.Hash;
+            manager.NotifyIdentityChanged("claude", "me@example.com", "new@example.com");
+            Equal(null, settings.FindAccount(Key(copy))!.DuplicateOf);
+            True(settings.FindAccount(Key(copy))!.Pending);
+            False(Read(Key(copy)));
+            Equal("New Claude account found: me@example.com", manager.Notices.Single(notice => notice.Kind == AccountNoticeKind.NewAccount).Message);
+            // Asked once: working the duplicates out again adds no second banner.
+            False(manager.RecheckDuplicates());
+            Equal(1, manager.Notices.Count(notice => notice.Kind == AccountNoticeKind.NewAccount));
+
+            // Ignore hides it, and a hidden folder that stops repeating someone is left hidden.
+            manager.AnswerNewAccount(Key(copy), show: false);
+            False(Read(Key(copy)));
+            True(settings.FindAccount(Key(copy))!.Hidden);
+
+            // A folder the user added by hand is theirs by that choice: it is read again without asking.
+            var elsewhere = Login(NewDirectory("gate-added"), "login", ".credentials.json");
+            File.WriteAllText(Path.Combine(elsewhere, ".claude.json"), ClaudeJson("lab@example.com", "org-3", "Lab"));
+            var added = manager.AddFolder("claude", elsewhere, AccountSource.Added, null).UnitKey!;
+            True(Read(added));
+            settings.FindAccount(added)!.DuplicateOf = "someone";
+            True(manager.RecheckDuplicates());
+            False(settings.FindAccount(added)!.Pending);
+            True(Read(added));
+            TryDelete(Path.GetDirectoryName(elsewhere)!);
+
+            // A diagnostic reads a folder that is waiting, or was answered with Ignore, only when
+            // --account names it.
+            True(UsageAI.Program.DiagnoseReads(null, namedByOption: false));
+            True(UsageAI.Program.DiagnoseReads(settings.FindAccount(Key(second)), namedByOption: false));
+            False(UsageAI.Program.DiagnoseReads(settings.FindAccount(Key(copy)), namedByOption: false));
+            True(UsageAI.Program.DiagnoseReads(settings.FindAccount(Key(copy)), namedByOption: true));
+            False(UsageAI.Program.DiagnoseReads(new ProviderAccount { Source = AccountSource.Found, Pending = true }, namedByOption: false));
+            True(UsageAI.Program.DiagnoseReads(new ProviderAccount { Source = AccountSource.Added, Hidden = true }, namedByOption: false));
         }
         finally
         {

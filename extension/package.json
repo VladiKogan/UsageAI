@@ -221,6 +221,7 @@
               "gemini"
             ],
             "uniqueItems": true,
+            "scope": "application",
             "items": {
               "type": "string",
               "enum": [
@@ -276,6 +277,7 @@
           "usageai.enableGitHubCliFallback": {
             "type": "boolean",
             "default": false,
+            "scope": "application",
             "order": 30,
             "description": "GitHub Copilot: allow UsageAI to run `gh auth token` when no Copilot credential file is usable."
           },

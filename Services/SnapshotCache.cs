@@ -39,7 +39,7 @@ internal static class SnapshotCache
 
             var cutoff = DateTimeOffset.Now - MaximumAge;
             return snapshots
-                .Where(snapshot => snapshot is not null && snapshot.FetchedAt >= cutoff)
+                .Where(snapshot => IsComplete(snapshot) && snapshot.FetchedAt >= cutoff)
                 .ToArray();
         }
         catch (Exception exception) when (exception is IOException
@@ -52,6 +52,15 @@ internal static class SnapshotCache
             return Array.Empty<UsageSnapshot>();
         }
     }
+
+    /// <summary>
+    /// A reading with everything the windows read from it. The file is plain JSON, where any of
+    /// these can be null or missing whatever the types say, and a reading without them failed
+    /// later, in the code that draws it, on every start.
+    /// </summary>
+    private static bool IsComplete(UsageSnapshot? snapshot) =>
+        snapshot is { ProviderId.Length: > 0, ProviderName: not null, Plan: not null, Metrics: not null } &&
+        snapshot.Metrics.All(metric => metric is { Name: not null } && Enum.IsDefined(metric.Kind));
 
     public static void Save(IReadOnlyList<UsageSnapshot> snapshots)
     {

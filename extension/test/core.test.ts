@@ -69,6 +69,12 @@ test("extension manifest exposes the dashboard metric mode contract", async () =
   assert.deepEqual(properties["usageai.metricDisplayMode"]?.enum, ["all", "metered", "important"]);
   assert.equal(properties["usageai.metricDisplayMode"]?.default, "all");
   assert.equal(properties["usageai.metricDisplayMode"]?.scope, "application");
+  // What decides which logins are read, and whether `gh auth token` runs, is the user's own choice:
+  // application scope keeps a repository's .vscode/settings.json from changing it, in a trusted
+  // workspace or not.
+  for (const setting of ["usageai.providers", "usageai.accounts", "usageai.enableGitHubCliFallback"]) {
+    assert.equal(properties[setting]?.scope, "application", setting);
+  }
 });
 
 test("extension manifest keeps local hosting and a compact view toolbar", async () => {

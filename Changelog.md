@@ -21,6 +21,10 @@ The project follows [Semantic Versioning](https://semver.org/).
   still on its way to Settings, and Windows answered by handing the focus to another app's
   window. The popup now closes once the focus has arrived; the account banner's link to Settings
   opened the same way and is fixed with it.
+- **A damaged history or saved-reading file no longer stops UsageAI starting.** A value of the
+  wrong kind on a line of `history.jsonl`, or a saved reading in `last-snapshot.json` without its
+  provider or its limits, raised an error while the app was starting, on every start until the
+  file was deleted by hand. Such lines and readings are skipped now, like any other damaged one.
 
 ### Security
 
@@ -84,6 +88,22 @@ The project follows [Semantic Versioning](https://semver.org/).
   line quoted the folder with `'` and doubled only that character, but PowerShell also closes
   such a string at the curly quotes a folder name may contain, after which the rest of the name
   would have run as commands. All five quote characters are doubled now.
+- **A found folder that repeats an account is asked about before it is ever read.** A folder
+  holding the same person as an account already shown is a duplicate and stays out of the tiles,
+  so it was never asked about; when the account it repeated was forgotten, or signed in to
+  someone else, the duplicate was read in its place without a click. Two folders that appeared
+  together claiming one person left the second in the same state, behind a single banner. A
+  found folder that stops being a duplicate now waits behind Show / Ignore like any other, a
+  folder still waiting is never the one another repeats, and `--diagnose` leaves out a folder
+  answered with Ignore unless `--account` names it. Folders you added or signed in to yourself
+  are read again as before.
+- **A local Antigravity token goes only to the process that 127.0.0.1 reaches.** Before sending
+  a local server its token UsageAI checked that the server's process held the port number, but
+  one number can be held by two programs on different addresses, a server on `[::1]` or on every
+  address and another program on `127.0.0.1`, and every request goes to `127.0.0.1`. A port now
+  counts only when the process listens on `127.0.0.1` itself, or on every address with nobody
+  else on that one. The request to the Antigravity IDE's server also no longer follows a
+  redirect, which would have carried the token along.
 
 ## [0.21.0] - 2026-11-14
 
