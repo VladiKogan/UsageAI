@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Security
+
+- **The packaging tools use `minimatch` 11.0.10, clearing a high-severity advisory.** Versions
+  11.0.0 to 11.0.6 took quadratic time to compile a pattern made of thousands of wildcard path
+  parts (GHSA-cf2h-pxjq-68xw). Only `@vscode/vsce` uses it, on the extension's own
+  `.vscodeignore`, and the npm override now starts at the fixed 11.0.7. It packages exactly the
+  same 31 files, and nothing in the published VSIX changes.
+
 ## 0.1.28
 
 ### Security
