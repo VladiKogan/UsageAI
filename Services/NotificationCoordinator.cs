@@ -174,7 +174,11 @@ internal sealed class NotificationCoordinator
         {
             AppPaths.WriteAllTextAtomic(
                 _stateFile,
-                JsonSerializer.Serialize(_memory.Take(MaxRememberedMetrics).ToDictionary(), StateJsonOptions));
+                // Live readings first: records set aside for another person are the ones left out
+                // when there are too many.
+                JsonSerializer.Serialize(
+                    _memory.OrderBy(entry => IsParked(entry.Key)).Take(MaxRememberedMetrics).ToDictionary(),
+                    StateJsonOptions));
             _dirty = false;
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
@@ -251,6 +255,51 @@ internal sealed class NotificationCoordinator
         {
             // Alert memory is a convenience; the next readings are then recorded silently.
         }
+    }
+
+    /// <summary>
+    /// Moves one provider key's remembered readings to another key, replacing any it had, for a login
+    /// folder whose person changed (<see cref="UsageRefreshService.RecordIdentity"/>). Saved with the
+    /// next refresh's write.
+    /// </summary>
+    public void Rename(string providerId, string newProviderId)
+    {
+        var prefix = $"{providerId}|";
+        var target = $"{newProviderId}|";
+        foreach (var key in _memory.Keys.Where(key => key.StartsWith(target, StringComparison.Ordinal)).ToArray())
+        {
+            _memory.Remove(key);
+            _dirty = true;
+        }
+
+        foreach (var key in _memory.Keys.Where(key => key.StartsWith(prefix, StringComparison.Ordinal)).ToArray())
+        {
+            _memory[target + key[prefix.Length..]] = _memory[key];
+            _memory.Remove(key);
+            _dirty = true;
+        }
+
+        foreach (var key in _lastAlertAt.Keys.Where(key => key.StartsWith(prefix, StringComparison.Ordinal)).ToArray())
+        {
+            _lastAlertAt.Remove(key);
+        }
+    }
+
+    /// <summary>Forgets every key that starts with <paramref name="prefix"/>: the records set aside for a removed account.</summary>
+    public void ForgetStartingWith(string prefix)
+    {
+        foreach (var key in _memory.Keys.Where(key => key.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)).ToArray())
+        {
+            _memory.Remove(key);
+            _dirty = true;
+        }
+    }
+
+    /// <summary>Whether a remembered key belongs to a person set aside (<c>provider#hash|metric</c>).</summary>
+    private static bool IsParked(string key)
+    {
+        var bar = key.IndexOf('|', StringComparison.Ordinal);
+        return bar > 0 && key.IndexOf('#', 0, bar) >= 0;
     }
 
     /// <summary>Forgets a provider's history so hiding and re-showing it does not replay alerts.</summary>

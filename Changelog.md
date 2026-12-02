@@ -4,6 +4,25 @@ All notable changes to UsageAI are documented here.
 
 The project follows [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Fixed
+
+- **A login folder signed in to someone else no longer hides the account that did not change.**
+  When the standard `~\.claude` (or `~\.codex`) folder was signed in to the person an extra
+  account already showed, the extra account was marked "Duplicate of" the main login and stopped
+  being read, while the main tile kept its old name and showed the other person's usage. The
+  folder that switched is now the repeat: the account that kept its person keeps its tile, and
+  the switched folder shows again as soon as it is signed back in, without waiting for the daily
+  scan.
+- **Signing a folder in to someone else no longer deletes the previous person's history.** The
+  history and alert memory are set aside for that person and come back when the folder is signed
+  back in to them. An account that only became a duplicate keeps its records too.
+- **A switch of account is announced when it happens.** The tray shows a notification as well as
+  the popup banner, which now names the organisation and says when the new person is one another
+  account already shows. Its "Sign back in…" button opens that account's sign-in in Settings
+  (with the person to sign in to), and "Keep" dismisses it; it used to open Add account instead.
+
 ## [0.22.0] - 2026-12-01
 
 ### Changed

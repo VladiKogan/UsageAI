@@ -118,7 +118,8 @@ internal sealed class AccountNoticeBanner : TableLayoutPanel
         {
             AccountNoticeKind.FoundSeveral => ("Keep all", "Choose…"),
             AccountNoticeKind.NewAccount => ("Show", "Ignore"),
-            _ => ("Sign the old account in again…", "Dismiss"),
+            AccountNoticeKind.IdentityChanged => ("Sign back in…", "Keep"),
+            _ => ("OK", "Dismiss"),
         };
     }
 

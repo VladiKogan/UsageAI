@@ -2,7 +2,7 @@ import { stat } from "node:fs/promises";
 import * as os from "node:os";
 import { isDeepStrictEqual } from "node:util";
 import * as vscode from "vscode";
-import { AccountService, accountsStateKey } from "./account-service";
+import { AccountService, accountChangeCheckMs, accountsStateKey } from "./account-service";
 import { orderUnits, isAccountUnitKey, providerKindOf, type AccountEntry, type AccountProviderId } from "./accounts";
 import { addAccount, SettingNotRegisteredError, type AddAccountUi, type LoginLaunch } from "./add-account";
 import { localExtensionPath, type ExtensionPathResolver } from "./bundled-cli";
@@ -26,6 +26,7 @@ import {
   type UsageSnapshot,
 } from "./model";
 import { projectLinks } from "./project-links";
+import { offerSignBackIn, type SignBackInUi } from "./sign-back-in";
 import { ClaudeUsageClient, findClaudeLaunch, installedClaudeCliVersion, runClaudeAuthRecovery } from "./providers/claude";
 import { CodexUsageClient, findCodexLaunch } from "./providers/codex";
 import { CopilotUsageClient } from "./providers/copilot";
@@ -138,6 +139,13 @@ export function activate(context: vscode.ExtensionContext): void {
     askToShow: (_account, message) => vscode.window.showInformationMessage(message, "Show", "Ignore")
       .then((choice) => choice === "Show" ? "show" : choice === "Ignore" ? "ignore" : undefined),
     warn: (message) => void vscode.window.showWarningMessage(message),
+    // Settles once answered; the accounts already changed, so nothing waits for it.
+    identityChanged: (change) => void offerSignBackIn({
+      ui: vscodeSignBackInUi(),
+      providerName: (provider) => baseClients[provider].displayName,
+      findLogin: (provider) => findLogin(provider),
+      canRunLoginInTerminal: () => !extensionPath.runsLocallyInRemoteWindow,
+    }, change).catch(() => undefined),
   });
   let accountsLoaded = false;
   /** The order the user dragged the cards into; it also orders the Status Bar. */
@@ -256,6 +264,10 @@ export function activate(context: vscode.ExtensionContext): void {
   void accounts.scan().catch(() => undefined);
   const accountScanTimer = setInterval(() => void accounts.scanIfDue().catch(() => undefined), accountScanCheckMs);
   accountScanTimer.unref();
+  // A known folder signed in to someone else is noticed within a minute: only the credential files'
+  // write times are read, and the logins only when one of them changed.
+  const accountChangeTimer = setInterval(() => void accounts.checkForChanges().catch(() => undefined), accountChangeCheckMs);
+  accountChangeTimer.unref();
   const providerName = (provider: UsageProviderId): string => baseClients[provider].displayName;
   /**
    * Writes one setting. A window that has not registered it, as after an update in place, has no
@@ -306,6 +318,7 @@ export function activate(context: vscode.ExtensionContext): void {
     { dispose: removeListener },
     { dispose: removeAccountListener },
     { dispose: () => clearInterval(accountScanTimer) },
+    { dispose: () => clearInterval(accountChangeTimer) },
     { dispose: () => accounts.dispose() },
     { dispose: removeIncidentListener },
     { dispose: () => clearInterval(incidentTimer) },
@@ -463,6 +476,23 @@ function vscodeAddAccountUi(): AddAccountUi {
       { location: vscode.ProgressLocation.Notification, title, cancellable: true },
       (_progress, token) => task(() => token.isCancellationRequested),
     ),
+  };
+}
+
+/** The switch notice's editor surfaces: a warning with buttons and a sign-in terminal. */
+function vscodeSignBackInUi(): SignBackInUi {
+  return {
+    warn: (message, ...actions) => vscode.window.showWarningMessage(message, ...actions),
+    info: (message) => void vscode.window.showInformationMessage(message),
+    copy: (text) => vscode.env.clipboard.writeText(text),
+    runLogin: (options) => {
+      vscode.window.createTerminal({
+        name: options.name,
+        shellPath: options.executable,
+        shellArgs: [...options.args],
+        env: { ...options.environment },
+      }).show();
+    },
   };
 }
 

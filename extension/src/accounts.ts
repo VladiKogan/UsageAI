@@ -199,6 +199,8 @@ export async function claudeProfilePath(
 export interface AccountFileSystem {
   readonly listDirectory: (folder: string) => Promise<ReadonlyArray<{ readonly name: string; isDirectory(): boolean; isSymbolicLink(): boolean }>>;
   readonly isFile: (file: string) => Promise<boolean>;
+  /** A file's last write time (epoch ms), or nothing when it is missing. Left out, the disk is asked. */
+  readonly modifiedTime?: (file: string) => Promise<number | undefined>;
 }
 
 export const nodeAccountFileSystem: AccountFileSystem = {
@@ -208,6 +210,13 @@ export const nodeAccountFileSystem: AccountFileSystem = {
       return (await stat(file)).isFile();
     } catch {
       return false;
+    }
+  },
+  modifiedTime: async (file) => {
+    try {
+      return (await stat(file)).mtimeMs;
+    } catch {
+      return undefined;
     }
   },
 };

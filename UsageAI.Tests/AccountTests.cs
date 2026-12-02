@@ -390,9 +390,10 @@ internal static class AccountTests
 
             // A folder now signed in to someone else gets its own banner.
             manager.NotifyIdentityChanged("claude", "me@example.com", "team@example.com");
-            Equal(@"The Claude login in %USERPROFILE%\.claude is now team@example.com (was me@example.com).", manager.Notices.Single().Message);
+            Equal(@"The Claude login in %USERPROFILE%\.claude is now signed in to team@example.com (was me@example.com).", manager.Notices.Single().Message);
+            Equal("me@example.com", manager.Notices.Single().Previous);
             manager.NotifyIdentityChanged(sideKey, null, "x@example.com");
-            True(manager.Notices[^1].Message.EndsWith("is now x@example.com.", StringComparison.Ordinal));
+            True(manager.Notices[^1].Message.EndsWith("is now signed in to x@example.com.", StringComparison.Ordinal));
             manager.Dismiss(manager.Notices[0]);
             manager.Dismiss(manager.Notices[0]);
             Equal(0, manager.Notices.Count);
@@ -599,7 +600,10 @@ internal static class AccountTests
             await service.RefreshAsync(force: true, anyWindowVisible: false);
             Equal("Claude · team@example.com: 5-hour 50% used", alerts.Single().Title);
 
-            // The folder signed in to someone else: announced, and its history starts afresh.
+            // The folder signed in to someone else: announced, and the previous person's history is
+            // set aside rather than deleted.
+            var teamHash = settings.FindAccount(teamKey)!.Identity!;
+            True(service.History.Any(sample => sample.ProviderId == teamKey));
             team.Used = 33;
             // Who is signed in is read again only once the login itself was written, as a sign-in is.
             File.WriteAllText(Path.Combine(folder, ".claude.json"), ClaudeJson("other@example.com", "org-9", "Else"));
@@ -608,10 +612,43 @@ internal static class AccountTests
             File.WriteAllText(Path.Combine(folder, ".credentials.json"), "{}");
             await service.RefreshAsync(force: true, anyWindowVisible: false);
             Equal(teamKey, changes.Single().UnitKey);
-            Equal("team@example.com", changes.Single().Previous);
-            Equal("other@example.com", changes.Single().Current);
-            False(service.History.Any(sample => sample.ProviderId == teamKey && sample.UsedPercent != 33));
+            Equal("team@example.com (Acme)", changes.Single().Previous);
+            Equal("other@example.com (Else)", changes.Single().Current);
+            NotNull(settings.FindAccount(teamKey)!.IdentitySinceUtc);
+            // The reading that showed the switch is not recorded (the person may be a repeat); the next one is.
+            False(service.History.Any(sample => sample.ProviderId == teamKey));
+            await service.RefreshAsync(force: true, anyWindowVisible: false);
             True(service.History.Any(sample => sample.ProviderId == teamKey && sample.UsedPercent == 33));
+            var parked = UsageRefreshService.ParkedKey(teamKey, teamHash);
+            True(service.History.Any(sample => sample.ProviderId == parked && sample.UsedPercent == 60));
+            True(UsageHistoryStore.Load(UsageHistoryStore.Retention).Any(sample => sample.ProviderId == parked));
+
+            // Signed back in to the first person: their history comes back, the other's is set aside.
+            var otherHash = settings.FindAccount(teamKey)!.Identity!;
+            team.Used = 44;
+            File.WriteAllText(Path.Combine(folder, ".claude.json"), ClaudeJson("team@example.com", "org-1", "Acme"));
+            File.WriteAllText(Path.Combine(folder, ".credentials.json"), "{ }");
+            await service.RefreshAsync(force: true, anyWindowVisible: false);
+            Equal(2, changes.Count);
+            True(service.History.Any(sample => sample.ProviderId == teamKey && sample.UsedPercent == 60));
+            False(service.History.Any(sample => sample.ProviderId == teamKey && sample.UsedPercent == 44));
+            await service.RefreshAsync(force: true, anyWindowVisible: false);
+            True(service.History.Any(sample => sample.ProviderId == teamKey && sample.UsedPercent == 44));
+            False(service.History.Any(sample => sample.ProviderId == parked));
+            True(service.History.Any(sample => sample.ProviderId == UsageRefreshService.ParkedKey(teamKey, otherHash) && sample.UsedPercent == 33));
+
+            // A repeat's folder read again outside a poll goes the same way, and drops the reading on
+            // screen, which was the previous person's.
+            service.RecordIdentity(teamKey, new AccountIdentity("other@example.com", "org-9", "Else"));
+            Equal(3, changes.Count);
+            Equal(null, service.AllStatuses.Single(status => status.ProviderId == teamKey).Snapshot);
+            True(service.History.Any(sample => sample.ProviderId == teamKey && sample.UsedPercent == 33));
+
+            // Forgetting the account drops what was set aside for its earlier people too.
+            True(service.History.Any(sample => sample.ProviderId.StartsWith(teamKey + "#", StringComparison.Ordinal)));
+            service.ForgetHistory(teamKey);
+            False(service.History.Any(sample => sample.ProviderId.StartsWith(teamKey, StringComparison.Ordinal)));
+            False(UsageHistoryStore.Load(UsageHistoryStore.Retention).Any(sample => sample.ProviderId.StartsWith(teamKey, StringComparison.Ordinal)));
 
             // Hidden, it drops out of the tiles and the labels; removed, it is forgotten.
             settings.FindAccount(teamKey)!.Hidden = true;
@@ -794,6 +831,17 @@ internal static class AccountTests
             True(asked!.DeclineIsDefault);
             NotNull(settings.FindAccount(labKey));
 
+            // The banner's Sign back in…: the account is selected and its sign-in names who to pick.
+            asked = null;
+            dialog.ReauthenticateAccount("claude", "me@example.com");
+            Application.DoEvents();
+            True(Field<Label>(dialog, "_accountDetails").Text.Contains("Standard folder", StringComparison.Ordinal));
+            True(asked!.Body.Contains("type /login and sign in to me@example.com", StringComparison.Ordinal));
+            asked = null;
+            dialog.ReauthenticateAccount("claude@ffffffff", "me@example.com");
+            Application.DoEvents();
+            Equal(null, asked);
+
             // An account change made elsewhere — a scan, the popup's Add account — reaches the
             // list once the event that raised it has finished.
             settings.FindAccount(workKey)!.Label = "Renamed elsewhere";
@@ -813,8 +861,8 @@ internal static class AccountTests
             Equal(AccountNoticeKind.IdentityChanged, popup.ShownNotice!.Kind);
             var banner = Field<AccountNoticeBanner>(popup, "_banner");
             var buttons = banner.Controls.OfType<Button>().ToArray();
-            True(buttons.Any(button => button.Text == "Sign the old account in again…"));
-            buttons.Single(button => button.Text == "Dismiss").PerformClick();
+            True(buttons.Any(button => button.Text == "Sign back in…"));
+            buttons.Single(button => button.Text == "Keep").PerformClick();
             False(answered!.Primary);
             using (var bitmap = new Bitmap(banner.Width, Math.Max(1, banner.Height)))
             {
@@ -886,11 +934,18 @@ internal static class AccountTests
             False(Field<IUsageClient[]>(context, "_clients").Any(client => client.Id == workKey));
             Invoke(context, "ScanAccountsIfDue", false);
 
-            // The identity-change banner reaches the popup.
-            manager.NotifyIdentityChanged("claude", "me@example.com", "team@example.com");
+            // The identity-change banner reaches the popup, raised by the service's event.
+            Invoke(context, "OnAccountIdentityChanged", context, new AccountIdentityChangedEventArgs("claude", "me@example.com", "team@example.com"));
             Application.DoEvents();
             Equal(AccountNoticeKind.IdentityChanged, manager.Notices.Single().Kind);
             True(UsageApplicationContext.PollingInputs(settings).Contains(sideKey.ToUpperInvariant(), StringComparison.Ordinal));
+            // Keep only dismisses it.
+            context.AnswerNotice(manager.Notices.Single(), primary: false);
+            Equal(0, manager.Notices.Count);
+
+            // A repeat checked on the tick: nothing written, nothing changes.
+            Invoke(context, "ScanAccountsIfDue", false);
+            Equal(0, manager.Notices.Count);
             await Task.CompletedTask;
         }
         finally
@@ -1525,6 +1580,146 @@ internal static class AccountTests
             RestoreEnvironment(environment);
             TryDelete(root);
         }
+    }
+
+    /// <summary>
+    /// The main login signed in to the person an extra account already shows: the main login is the
+    /// repeat (it switched), the extra keeps its tile, and the main login shows again once its folder
+    /// is signed back in, noticed by the tick's cheap check rather than the daily scan.
+    /// </summary>
+    public static Task TestSwitchedFolderIsTheRepeatAsync()
+    {
+        var profile = NewDirectory("switched");
+        try
+        {
+            var mainFolder = Login(profile, ".claude", ".credentials.json");
+            File.WriteAllText(Path.Combine(profile, ".claude.json"), ClaudeJson("me@example.com", "org-0", "me@example.com's Organization"));
+            var team = Login(profile, "team-login", ".credentials.json");
+            File.WriteAllText(Path.Combine(team, ".claude.json"), ClaudeJson("work@example.com", "org-1", "Acme"));
+            var settings = new AppSettings { IsEphemeral = true };
+            var main = settings.EnsureAccount("claude");
+            main.Label = "Personal";
+            main.Identity = new AccountIdentity("me@example.com", "org-0", null).Hash;
+            var manager = new AccountManager(settings, profile, providerId => Path.Combine(profile, "." + providerId), account => new StubClient(account.UnitKey));
+            var teamKey = manager.AddFolder("claude", team, AccountSource.Added, "Team").UnitKey!;
+            var teamAccount = settings.FindAccount(teamKey)!;
+            Equal(null, teamAccount.DuplicateOf);
+            Equal(null, main.DuplicateOf);
+
+            // The main folder is signed in to the team's person. A reading records it as a switch.
+            var recorded = new List<(string Key, AccountIdentity Identity)>();
+            manager.RecordIdentity = (key, identity) =>
+            {
+                recorded.Add((key, identity));
+                var account = settings.FindAccount(key)!;
+                account.Identity = identity.Hash;
+                account.Email = identity.Email;
+                account.IdentitySinceUtc = DateTimeOffset.UtcNow;
+            };
+            File.WriteAllText(Path.Combine(profile, ".claude.json"), ClaudeJson("work@example.com", "org-1", "Acme"));
+            main.Identity = new AccountIdentity("work@example.com", "org-1", "Acme").Hash;
+            main.Email = "work@example.com";
+            main.IdentitySinceUtc = DateTimeOffset.UtcNow.AddSeconds(1);
+            var message = manager.NotifyIdentityChanged("claude", "me@example.com", "work@example.com (Acme)");
+            Equal("Team", main.DuplicateOf);
+            Equal(null, teamAccount.DuplicateOf);
+            False(settings.IsUnitVisible("claude"));
+            True(settings.IsUnitVisible(teamKey));
+            Equal(
+                @"The Claude login in %USERPROFILE%\.claude is now signed in to work@example.com (Acme) (was me@example.com), the account Team already shows, so it is hidden.",
+                message);
+            Equal(AccountNoticeKind.IdentityChanged, manager.Notices.Single().Kind);
+            // The team folder is still read; a new folder of that person repeats the team, not the main login.
+            True(manager.CreateClients(new IUsageClient[] { new StubClient("claude") }).Any(client => client.Id == teamKey));
+            var another = Login(profile, "another", ".credentials.json");
+            File.WriteAllText(Path.Combine(another, ".claude.json"), ClaudeJson("work@example.com", "org-1", "Acme"));
+            Equal("Already shown as Team.", manager.AddFolder("claude", another, AccountSource.Added, null).Problem);
+
+            // The saved settings keep the main login's repeat across a restart.
+            var reloaded = new AppSettings { Accounts = { main.Clone() } };
+            typeof(AppSettings).GetMethod("Validate", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!.Invoke(reloaded, null);
+            Equal("Team", reloaded.FindAccount("claude")!.DuplicateOf);
+
+            // Nothing written since: the tick reads nothing and changes nothing.
+            False(manager.RecheckRepeatedLogins());
+            False(manager.RecheckRepeatedLogins());
+            Equal(0, recorded.Count);
+
+            // Signed back in: the tick sees the login rewritten, reads who is there, and the main login shows again.
+            File.WriteAllText(Path.Combine(profile, ".claude.json"), ClaudeJson("me@example.com", "org-0", "me@example.com's Organization"));
+            File.SetLastWriteTimeUtc(Path.Combine(mainFolder, ".credentials.json"), DateTime.UtcNow.AddMinutes(1));
+            True(manager.RecheckRepeatedLogins());
+            Equal("claude", recorded.Single().Key);
+            Equal("me@example.com", recorded.Single().Identity.Email);
+            Equal(null, main.DuplicateOf);
+            True(settings.IsUnitVisible("claude"));
+            Equal(null, teamAccount.DuplicateOf);
+
+            // Without a recorder the identity is only updated.
+            manager.RecordIdentity = null;
+            File.WriteAllText(Path.Combine(team, ".claude.json"), ClaudeJson("me@example.com", "org-0", "x"));
+            var before = teamAccount.IdentitySinceUtc;
+            teamAccount.DuplicateOf = "Personal";
+            manager.RecheckDuplicates();
+            Equal("Personal", teamAccount.DuplicateOf);
+            Equal(null, main.DuplicateOf);
+
+            // A repeat without a credential file is looked at through its profile, once a minute.
+            File.Delete(Path.Combine(team, ".credentials.json"));
+            var tick = DateTimeOffset.UtcNow;
+            False(manager.RecheckRepeatedLogins(tick));
+            File.WriteAllText(Path.Combine(team, ".claude.json"), ClaudeJson("work@example.com", "org-1", "Acme"));
+            File.SetLastWriteTimeUtc(Path.Combine(team, ".claude.json"), DateTime.UtcNow.AddMinutes(2));
+            False(manager.RecheckRepeatedLogins(tick.AddSeconds(10)));
+            True(manager.RecheckRepeatedLogins(tick.AddMinutes(2)));
+            Equal(null, teamAccount.DuplicateOf);
+
+            // A folder the scan found as a repeat was never shown: its change is recorded silently.
+            var found = Login(profile, ".claude-copy", ".credentials.json");
+            File.WriteAllText(Path.Combine(found, ".claude.json"), ClaudeJson("me@example.com", "org-0", "x"));
+            manager.Scan(DateTimeOffset.UtcNow);
+            var foundAccount = settings.FindAccount(ProviderKey.Compose("claude", ProviderKey.AccountIdFor(found)))!;
+            Equal("Personal", foundAccount.DuplicateOf);
+            var silent = new List<string>();
+            manager.RecordIdentity = (key, _) => silent.Add(key);
+            File.WriteAllText(Path.Combine(found, ".claude.json"), ClaudeJson("work@example.com", "org-1", "Acme"));
+            manager.RecheckDuplicates();
+            Equal(0, silent.Count);
+            Equal("work@example.com", foundAccount.Email);
+            Equal("Team", foundAccount.DuplicateOf);
+
+            // Alert memory keeps live readings first when it has to drop some.
+            var stateFile = Path.Combine(profile, "alert-state.json");
+            var coordinator = new NotificationCoordinator(stateFile);
+            var memory = Field<Dictionary<string, NotificationCoordinator.MetricMemory>>(coordinator, "_memory");
+            for (var index = 0; index < 600; index++)
+            {
+                memory[$"claude#{index:x8}|m{index}"] = new NotificationCoordinator.MetricMemory(10, null);
+            }
+
+            memory["claude|five-hour"] = new NotificationCoordinator.MetricMemory(40, null);
+            typeof(NotificationCoordinator).GetField("_dirty", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!.SetValue(coordinator, true);
+            coordinator.SaveIfChanged(DateTimeOffset.UtcNow);
+            var saved = Field<Dictionary<string, NotificationCoordinator.MetricMemory>>(new NotificationCoordinator(stateFile), "_memory");
+            True(saved.ContainsKey("claude|five-hour"));
+            Equal(512, saved.Count);
+            coordinator.Rename("claude", "claude#aa");
+            coordinator.ForgetStartingWith("claude#");
+            Equal(0, memory.Count);
+            True(teamAccount.IdentitySinceUtc > before);
+
+            // People are described by email, with the organisation only when it adds something.
+            Equal("a@example.com (Acme)", AccountManager.DescribePerson("a@example.com", "Acme", "x"));
+            Equal("a@example.com", AccountManager.DescribePerson("a@example.com", "a@example.com's Organization", "x"));
+            Equal("Acme", AccountManager.DescribePerson(null, "Acme", "x"));
+            Equal("x", AccountManager.DescribePerson(null, null, "x"));
+        }
+        finally
+        {
+            TryDelete(profile);
+        }
+
+        return Task.CompletedTask;
     }
 
     public static async Task TestAccountListClicksWheelAndLiveStatusAsync()

@@ -19,7 +19,8 @@ internal sealed record AccountNotice(
     AccountNoticeKind Kind,
     string ProviderId,
     string Message,
-    string? UnitKey = null);
+    string? UnitKey = null,
+    string? Previous = null);
 
 /// <summary>What adding a login folder came to.</summary>
 internal sealed record AccountAddResult(string? UnitKey, string? Problem)
@@ -40,6 +41,29 @@ internal sealed class AccountManager
     private readonly Func<ProviderAccount, IUsageClient> _createClient;
     private readonly Func<IReadOnlyList<FoundLogin>> _inheritedLogins;
     private readonly List<AccountNotice> _notices = new();
+
+    /// <summary>Each repeat's credential-file write time when it was last checked, so a tick reads only what changed.</summary>
+    private readonly Dictionary<string, DateTime> _repeatStamps = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>When each repeat without a credential file last had its profile's write time read.</summary>
+    private readonly Dictionary<string, DateTimeOffset> _repeatFallbackCheckedAt = new(StringComparer.OrdinalIgnoreCase);
+
+    private static readonly TimeSpan RepeatFallbackInterval = TimeSpan.FromMinutes(1);
+
+    /// <summary>What <see cref="File.GetLastWriteTimeUtc(string)"/> answers for a file that does not exist.</summary>
+    private static readonly DateTime FileMissing = DateTime.FromFileTimeUtc(0);
+
+    private static DateTime WriteTime(string file)
+    {
+        try
+        {
+            return File.GetLastWriteTimeUtc(file);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            return FileMissing;
+        }
+    }
 
     public AccountManager(
         AppSettings settings,
@@ -75,6 +99,13 @@ internal sealed class AccountManager
     public string UserProfile => _userProfile;
 
     public string DefaultFolder(string providerId) => _defaultFolder(providerId);
+
+    /// <summary>
+    /// Records a repeat's folder signed in to someone else, as a reading would: the tray app routes
+    /// it through <see cref="UsageRefreshService.RecordIdentity"/>, which sets the history aside and
+    /// announces the change. Without it the account's identity is only updated.
+    /// </summary>
+    public Action<string, AccountIdentity>? RecordIdentity { get; set; }
 
     /// <summary>The provider's default clients followed by one client per extra account folder.</summary>
     public IReadOnlyList<IUsageClient> CreateClients(IEnumerable<IUsageClient> defaultClients) =>
@@ -152,6 +183,7 @@ internal sealed class AccountManager
                 Identity = identity?.Hash,
                 Email = identity?.Email,
                 Organization = identity?.OrganizationName,
+                IdentitySinceUtc = identity is null ? null : nowUtc.ToUniversalTime(),
             };
             account.DuplicateOf = DuplicateOf(login.ProviderId, identity, exceptKey: key);
             // On the first run a folder the user's own CLAUDE_CONFIG_DIR / CODEX_HOME names is theirs
@@ -260,6 +292,7 @@ internal sealed class AccountManager
             account.Identity = main.Identity;
             account.Email = main.Email ?? account.Email;
             account.Organization = main.Organization ?? account.Organization;
+            account.IdentitySinceUtc = main.IdentitySinceUtc;
 
             // The login keeps the slot's place; the slot itself, now a different login, goes last.
             account.Order = main.Order;
@@ -286,6 +319,8 @@ internal sealed class AccountManager
             main.Identity = null;
             main.Email = null;
             main.Organization = null;
+            main.IdentitySinceUtc = null;
+            main.DuplicateOf = null;
             main.Label = null;
             main.Hidden = !DefaultHasLogin(login.ProviderId);
             main.HiddenUntilSignedIn = main.Hidden;
@@ -466,6 +501,7 @@ internal sealed class AccountManager
             Identity = identity?.Hash,
             Email = identity?.Email,
             Organization = identity?.OrganizationName,
+            IdentitySinceUtc = identity is null ? null : DateTimeOffset.UtcNow,
         });
         Commit();
         return new AccountAddResult(key, null);
@@ -527,9 +563,12 @@ internal sealed class AccountManager
     }
 
     /// <summary>
-    /// Works out again which accounts repeat a person already shown. The default login comes first,
-    /// then the provider's accounts in order; the first folder of a person is shown and the rest are
-    /// duplicates. A duplicate is never read, so its folder's identity is read again here: when the
+    /// Works out again which accounts repeat a person already shown. The folder that has had a
+    /// person longest keeps them (<see cref="ProviderAccount.IdentitySinceUtc"/>); with no switch
+    /// to tell them apart the default login comes first, then the provider's accounts in order. So
+    /// when one folder is signed in to someone another account already shows, the folder that
+    /// switched is the repeat, the main login included, and the account that did not change keeps
+    /// its tile. A duplicate is never read, so its folder's identity is read again here: when the
     /// account it repeated is removed or signs in to someone else, it stops being one.
     /// <para>
     /// A found folder that stops being a duplicate waits for Show / Ignore before it is read, like
@@ -544,25 +583,46 @@ internal sealed class AccountManager
         var changed = false;
         foreach (var providerId in AccountDiscovery.MultiAccountProviders)
         {
-            var seen = new Dictionary<string, string>(StringComparer.Ordinal);
-            if (DefaultIdentityHash(providerId) is { } defaultHash)
+            var accounts = _settings.Accounts
+                .Where(account => account.ProviderId.Equals(providerId, StringComparison.OrdinalIgnoreCase))
+                .ToArray();
+            foreach (var account in accounts.Where(account => account.DuplicateOf is not null))
             {
-                seen[defaultHash] = DefaultLabel(providerId);
+                RereadIdentity(account, account.Path ?? _defaultFolder(providerId));
             }
 
-            foreach (var account in _settings.Accounts
-                         .Where(account => !account.IsDefault && account.ProviderId.Equals(providerId, StringComparison.OrdinalIgnoreCase))
-                         // Answered accounts first, so one still waiting repeats them and never the reverse.
-                         .OrderBy(account => account.Pending)
-                         .ThenBy(account => account.Order)
+            var main = accounts.FirstOrDefault(account => account.IsDefault);
+            var mainHash = main?.Identity ??
+                           AccountDiscovery.ReadIdentity(providerId, _defaultFolder(providerId), _userProfile)?.Hash;
+            var seen = new Dictionary<string, string>(StringComparer.Ordinal);
+            foreach (var account in accounts
+                         .Where(account => !account.IsDefault)
+                         .Append(main)
+                         // Answered accounts first, so one still waiting repeats them and never the
+                         // reverse; then whoever had the person first; then the main login.
+                         .OrderBy(account => account?.Pending == true)
+                         .ThenBy(account => account?.IdentitySinceUtc ?? DateTimeOffset.MinValue)
+                         .ThenBy(account => account?.IsDefault != false ? 0 : 1)
+                         .ThenBy(account => account?.Order ?? 0)
                          .ToArray())
             {
-                if (account.DuplicateOf is not null && account.Path is { } path &&
-                    AccountDiscovery.ReadIdentity(providerId, path, _userProfile) is { } fresh)
+                if (account?.IsDefault != false)
                 {
-                    account.Identity = fresh.Hash;
-                    account.Email = fresh.Email;
-                    account.Organization = fresh.OrganizationName;
+                    // The main login is always polled while shown, so it is only ever a repeat here,
+                    // never waiting for an answer.
+                    string? mainRepeats = null;
+                    if (mainHash is { } mainKnown && !seen.TryGetValue(mainKnown, out mainRepeats))
+                    {
+                        seen[mainKnown] = DefaultLabel(providerId);
+                    }
+
+                    if (account is not null && account.DuplicateOf != mainRepeats)
+                    {
+                        account.DuplicateOf = mainRepeats;
+                        changed = true;
+                    }
+
+                    continue;
                 }
 
                 string? duplicateOf = null;
@@ -726,30 +786,45 @@ internal sealed class AccountManager
         NoticesChanged?.Invoke(this, EventArgs.Empty);
     }
 
-    /// <summary>Queues the banner for a folder now signed in to someone else.</summary>
-    public void NotifyIdentityChanged(string unitKey, string? previous, string current)
+    /// <summary>
+    /// Queues the banner for a folder now signed in to someone else and returns its text, which the
+    /// tray also shows as a notification. When the new person is one another account already shows,
+    /// the folder becomes that account's repeat and the banner says so.
+    /// </summary>
+    public string NotifyIdentityChanged(string unitKey, string? previous, string current)
     {
-        var providerId = ProviderKey.ProviderOf(unitKey);
-        var name = AccountDiscovery.ProviderName(providerId);
-        var folder = ProviderKey.IsDefault(unitKey) ? _defaultFolder(providerId) : _settings.FindAccount(unitKey)?.Path;
-        var which = $"The {name} login in {(folder is null ? "its folder" : AccountDiscovery.DisplayFolder(folder, _userProfile))}";
-        _notices.RemoveAll(notice => notice.Kind == AccountNoticeKind.IdentityChanged && unitKey.Equals(notice.UnitKey, StringComparison.OrdinalIgnoreCase));
-        _notices.Add(new AccountNotice(
-            AccountNoticeKind.IdentityChanged,
-            providerId,
-            previous is null ? $"{which} is now {current}." : $"{which} is now {current} (was {previous}).",
-            unitKey));
-
         // The person who left may have been the one another folder repeated, or the new one may
         // repeat an account already shown.
-        if (RecheckDuplicates())
+        var duplicatesChanged = RecheckDuplicates();
+        var providerId = ProviderKey.ProviderOf(unitKey);
+        var name = AccountDiscovery.ProviderName(providerId);
+        var account = _settings.FindAccount(unitKey);
+        var folder = ProviderKey.IsDefault(unitKey) ? _defaultFolder(providerId) : account?.Path;
+        var which = $"The {name} login in {(folder is null ? "its folder" : AccountDiscovery.DisplayFolder(folder, _userProfile))}";
+        var was = previous is null ? string.Empty : $" (was {previous})";
+        var message = account?.DuplicateOf is { } shownAs
+            ? $"{which} is now signed in to {current}{was}, the account {shownAs} already shows, so it is hidden."
+            : $"{which} is now signed in to {current}{was}.";
+        _notices.RemoveAll(notice => notice.Kind == AccountNoticeKind.IdentityChanged && unitKey.Equals(notice.UnitKey, StringComparison.OrdinalIgnoreCase));
+        _notices.Add(new AccountNotice(AccountNoticeKind.IdentityChanged, providerId, message, unitKey, previous));
+        if (duplicatesChanged)
         {
             Commit();
-            return;
+            return message;
         }
 
         NoticesChanged?.Invoke(this, EventArgs.Empty);
+        return message;
     }
+
+    /// <summary>
+    /// "someone@example.com (Team)": the email, with the organisation when it tells two logins of one
+    /// email apart. Claude names a personal organisation after the email, which adds nothing.
+    /// </summary>
+    public static string DescribePerson(string? email, string? organization, string fallback) =>
+        email is null ? organization ?? fallback
+        : string.IsNullOrWhiteSpace(organization) || organization.Contains(email, StringComparison.OrdinalIgnoreCase) ? email
+        : $"{email} ({organization})";
 
     /// <summary>Saves a change made to the account list and rebuilds the clients.</summary>
     public void Commit()
@@ -803,6 +878,7 @@ internal sealed class AccountManager
 
         var hash = identity.Hash;
         if (!exceptKey.Equals(providerId, StringComparison.OrdinalIgnoreCase) &&
+            _settings.FindAccount(providerId)?.DuplicateOf is null &&
             DefaultIdentityHash(providerId) == hash)
         {
             return DefaultLabel(providerId);
@@ -817,6 +893,81 @@ internal sealed class AccountManager
                               account.Identity == hash)
             .Select(account => account.DisplayLabel)
             .FirstOrDefault();
+    }
+
+    /// <summary>
+    /// Reads a repeat's folder again. A different person there goes through
+    /// <see cref="RecordIdentity"/>, as a reading would, for a folder the user has seen: the main
+    /// login, or one they added or created. A folder the scan found as a repeat was never shown or
+    /// asked about, so its change is recorded silently. The same person only refreshes the names.
+    /// </summary>
+    private void RereadIdentity(ProviderAccount account, string folder)
+    {
+        if (AccountDiscovery.ReadIdentity(account.ProviderId, folder, _userProfile) is not { } fresh)
+        {
+            return;
+        }
+
+        if (fresh.Hash != account.Identity && account.Identity is not null &&
+            account.Source != AccountSource.Found && RecordIdentity is { } record)
+        {
+            record(account.UnitKey, fresh);
+        }
+        else if (fresh.Hash != account.Identity)
+        {
+            account.IdentitySinceUtc = account.Identity is null ? account.IdentitySinceUtc : DateTimeOffset.UtcNow;
+            account.Identity = fresh.Hash;
+        }
+
+        account.Email = fresh.Email;
+        account.Organization = fresh.OrganizationName;
+    }
+
+    /// <summary>
+    /// Re-checks the repeats whose login was written since the last tick. A repeat is never polled,
+    /// so this is how a folder signed back in to its own person (or the account it repeated signing
+    /// out) shows again without waiting for the daily scan. It reads only a file's write time unless
+    /// that changed. Returns whether the account list changed.
+    /// </summary>
+    public bool RecheckRepeatedLogins(DateTimeOffset? nowUtc = null)
+    {
+        var now = nowUtc ?? DateTimeOffset.UtcNow;
+        var due = false;
+        foreach (var account in _settings.Accounts.Where(account => account.DuplicateOf is not null).ToArray())
+        {
+            var folder = account.Path ?? _defaultFolder(account.ProviderId);
+            var stamp = WriteTime(Path.Combine(folder, AccountDiscovery.CredentialFileName(account.ProviderId)));
+            var fallback = stamp == FileMissing;
+            if (fallback)
+            {
+                // No credential file: the main login's token can live in Credential Manager instead.
+                // The profile a sign-in rewrites is written constantly too, so it is looked at no
+                // more than once a minute.
+                if (_repeatFallbackCheckedAt.TryGetValue(account.UnitKey, out var checkedAt) && now - checkedAt < RepeatFallbackInterval)
+                {
+                    continue;
+                }
+
+                _repeatFallbackCheckedAt[account.UnitKey] = now;
+                stamp = WriteTime(account.ProviderId.Equals(AccountDiscovery.ClaudeProviderId, StringComparison.OrdinalIgnoreCase)
+                    ? AccountDiscovery.ClaudeIdentityFile(folder, _userProfile)
+                    : Path.Combine(folder, "auth.json"));
+            }
+
+            if (!_repeatStamps.TryGetValue(account.UnitKey, out var seen) || seen != stamp)
+            {
+                _repeatStamps[account.UnitKey] = stamp;
+                due = true;
+            }
+        }
+
+        if (!due || !RecheckDuplicates())
+        {
+            return false;
+        }
+
+        Commit();
+        return true;
     }
 
     private string? DefaultIdentityHash(string providerId) =>

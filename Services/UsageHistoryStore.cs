@@ -99,7 +99,13 @@ internal static class UsageHistoryStore
     /// when <paramref name="newProviderId"/> is null. Samples already under the new key stay, so the
     /// two runs merge in file (time) order.
     /// </summary>
-    public static void RenameProvider(string providerId, string? newProviderId)
+    public static void RenameProvider(string providerId, string? newProviderId) =>
+        Rewrite(id => id.Equals(providerId, StringComparison.OrdinalIgnoreCase), newProviderId);
+
+    /// <summary>Drops every sample whose provider key <paramref name="matches"/>.</summary>
+    public static void RemoveProviders(Func<string, bool> matches) => Rewrite(matches, null);
+
+    private static void Rewrite(Func<string, bool> matches, string? newProviderId)
     {
         try
         {
@@ -118,7 +124,7 @@ internal static class UsageHistoryStore
                     continue;
                 }
 
-                if (!sample.ProviderId.Equals(providerId, StringComparison.OrdinalIgnoreCase))
+                if (!matches(sample.ProviderId))
                 {
                     kept.Append(line).Append('\n');
                     continue;

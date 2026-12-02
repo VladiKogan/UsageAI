@@ -31,7 +31,26 @@ import {
 export const accountsStateKey = "usageai.accounts.state.v1";
 /** Found logins are looked for at activation, on demand, and otherwise once a day. */
 export const accountScanIntervalMs = 24 * 60 * 60_000;
+/** How often the open window looks at the known login folders' credential files for a new sign-in. */
+export const accountChangeCheckMs = 60_000;
 const maxRememberedAnswers = 256;
+const maxIdentityKeyCharacters = 512;
+const maxPersonCharacters = 512;
+const rememberedUnitPattern = /^(claude|codex)(@[0-9a-f]{8})?$/;
+
+/** Who a login folder was last seen signed in to, and since when. */
+export interface RememberedIdentity {
+  /** `identityKey` of the person: email and organization id. */
+  readonly key: string;
+  /**
+   * When the folder started holding this person (epoch ms). Left out when that is not known — the
+   * first reading of the main login, or a folder read before UsageAI remembered this — which counts
+   * as earlier than any switch.
+   */
+  readonly since?: number;
+  /** "email (organization)", so a later switch can say who it was. */
+  readonly person?: string;
+}
 
 export interface AccountState {
   readonly lastScanAt?: number;
@@ -44,7 +63,71 @@ export interface AccountState {
    * at once instead of asking: it is the one the main card was showing.
    */
   readonly standardMain?: true;
+  /**
+   * Per unit key, the person each known login folder holds. Absent until UsageAI first records
+   * them, so every folder known then counts as holding its person from the start.
+   */
+  readonly identities?: Readonly<Record<string, RememberedIdentity>>;
 }
+
+function sanitizeIdentities(value: unknown): Record<string, RememberedIdentity> | undefined {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    return undefined;
+  }
+  const identities: Record<string, RememberedIdentity> = {};
+  const entries = Object.entries(value as Record<string, unknown>)
+    .filter(([unit]) => rememberedUnitPattern.test(unit))
+    .slice(-maxRememberedAnswers);
+  for (const [unit, candidate] of entries) {
+    if (typeof candidate !== "object" || candidate === null || Array.isArray(candidate)) {
+      continue;
+    }
+    const record = candidate as Record<string, unknown>;
+    if (typeof record.key !== "string" || record.key.length === 0 || record.key.length > maxIdentityKeyCharacters) {
+      continue;
+    }
+    const since = typeof record.since === "number" && Number.isFinite(record.since) && record.since > 0 ? record.since : undefined;
+    const person = typeof record.person === "string"
+      ? record.person.replace(/[\u0000-\u001f\u007f]/g, "").trim().slice(0, maxPersonCharacters)
+      : "";
+    identities[unit] = { key: record.key, ...(since !== undefined ? { since } : {}), ...(person ? { person } : {}) };
+  }
+  return identities;
+}
+
+/**
+ * Names a person for a message: the email, with the organization in brackets unless it is empty or
+ * already names the email (Claude calls a personal organization "<email>'s Organization").
+ */
+export function describePerson(identity: AccountIdentity, fallback = "another account"): string {
+  const organization = identity.organizationName?.trim();
+  if (!identity.email) {
+    return organization || fallback;
+  }
+  return !organization || organization.toLowerCase().includes(identity.email.toLowerCase())
+    ? identity.email
+    : `${identity.email} (${organization})`;
+}
+
+/** A folder for a message: under the home folder as `~/…`, else as it is. */
+export function displayFolder(folder: string, home: string): string {
+  const relative = path.relative(home, folder);
+  return relative && !relative.startsWith("..") && !path.isAbsolute(relative) ? `~${path.sep}${relative}` : folder;
+}
+
+/** A known login folder that is now signed in to someone else. */
+export interface AccountIdentityChange {
+  readonly account: AccountEntry;
+  /** "email (organization)" of the person it holds now. */
+  readonly current: string;
+  /** The person it held before, when UsageAI knows. */
+  readonly previous?: string;
+  /** For a folder that now repeats a shown account: that account's label. */
+  readonly shownAs?: string;
+  readonly message: string;
+}
+
+const loginNames: Readonly<Record<AccountProviderId, string>> = { claude: "Claude Code", codex: "Codex" };
 
 /** The stored state, or nothing when it is absent: a fresh install or an upgrade. */
 export function sanitizeAccountState(value: unknown): AccountState | undefined {
@@ -58,11 +141,13 @@ export function sanitizeAccountState(value: unknown): AccountState | undefined {
   const lastScanAt = typeof record.lastScanAt === "number" && Number.isFinite(record.lastScanAt) && record.lastScanAt > 0
     ? record.lastScanAt
     : undefined;
+  const identities = sanitizeIdentities(record.identities);
   return {
     ...(lastScanAt !== undefined ? { lastScanAt } : {}),
     shown: ids(record.shown),
     ignored: ids(record.ignored),
     ...(record.standardMain === true ? { standardMain: true as const } : {}),
+    ...(identities ? { identities } : {}),
   };
 }
 
@@ -111,9 +196,26 @@ export interface ResolvedAccounts {
 }
 
 /**
+ * When a login folder started holding its current person: unknown (the earliest) without a record,
+ * the recorded time while the record names the same person, and the latest when it names another
+ * one, since then the folder has just switched and its record is not written yet.
+ */
+function identitySince(state: AccountState, entry: AccountEntry): number {
+  const key = identityKey(entry.identity);
+  const record = state.identities?.[entry.unitKey];
+  if (!key || !record) {
+    return Number.NEGATIVE_INFINITY;
+  }
+  return record.key === key ? record.since ?? Number.NEGATIVE_INFINITY : Number.POSITIVE_INFINITY;
+}
+
+/**
  * Decides which logins are shown. A folder the user listed in `usageai.accounts` is shown unless
  * hidden; a found folder is shown once answered with Show; a login whose email and organization
- * match an account already shown is never added twice.
+ * match an account already shown is never added twice. When two folders hold one person, the one
+ * that has held them longer keeps showing and the one that switched to them is the repeat, the main
+ * login included; with no switch recorded the main login wins, then added folders, then found ones.
+ * A found folder still waiting for an answer never claims a person.
  */
 export function resolveAccounts(input: ResolveAccountsInput): ResolvedAccounts {
   const shown: AccountEntry[] = [];
@@ -121,28 +223,15 @@ export function resolveAccounts(input: ResolveAccountsInput): ResolvedAccounts {
   const duplicates: { account: AccountEntry; shownAs: string }[] = [];
   const hidden: AccountEntry[] = [];
   const ignored: AccountEntry[] = [];
-  const shownIdentities = new Map<string, string>();
   const shownIds = new Set(input.state.shown);
   const ignoredIds = new Set(input.state.ignored);
-
-  const claim = (entry: AccountEntry): boolean => {
-    const key = identityKey(entry.identity);
-    const existing = key ? shownIdentities.get(`${entry.provider}|${key}`) : undefined;
-    if (existing !== undefined) {
-      duplicates.push({ account: entry, shownAs: existing });
-      return false;
-    }
-    if (key) {
-      shownIdentities.set(`${entry.provider}|${key}`, entry.label);
-    }
-    return true;
-  };
 
   for (const provider of accountProviderIds) {
     const defaultCandidate = input.defaults.find((candidate) => candidate.source.provider === provider);
     const defaultPathId = defaultCandidate ? accountIdForPath(defaultCandidate.source.path) : undefined;
     const handled = new Set<string>(defaultPathId ? [defaultPathId] : []);
-    const group: AccountEntry[] = [];
+    /** In display order: logins that may show (and so claim their person), and found ones waiting. */
+    const listed: { readonly entry: AccountEntry; readonly waiting: boolean }[] = [];
 
     if (defaultCandidate) {
       const override = input.configured.find((candidate) =>
@@ -160,8 +249,7 @@ export function resolveAccounts(input: ResolveAccountsInput): ResolvedAccounts {
         hidden: override?.source.hidden ?? false,
       };
       if (!entry.hidden) {
-        claim(entry);
-        group.push(entry);
+        listed.push({ entry, waiting: false });
       } else {
         hidden.push(entry);
       }
@@ -186,8 +274,8 @@ export function resolveAccounts(input: ResolveAccountsInput): ResolvedAccounts {
       };
       if (entry.hidden) {
         hidden.push(entry);
-      } else if (claim(entry)) {
-        group.push(entry);
+      } else {
+        listed.push({ entry, waiting: false });
       }
     }
 
@@ -210,16 +298,33 @@ export function resolveAccounts(input: ResolveAccountsInput): ResolvedAccounts {
         ignored.push(entry);
         continue;
       }
-      if (!claim(entry)) {
-        continue;
-      }
-      if (shownIds.has(entry.id)) {
-        group.push(entry);
-      } else {
-        // Not claimed while pending, so answering Show cannot turn it into a duplicate of itself.
+      listed.push({ entry, waiting: !shownIds.has(entry.id) });
+    }
+
+    // Each person goes to the login that has held them longest; ties keep the display order.
+    const owners = new Map<string, AccountEntry>();
+    listed
+      .map((item, index) => ({ ...item, index, since: identitySince(input.state, item.entry) }))
+      .filter((item) => !item.waiting)
+      .sort((left, right) => (left.since < right.since ? -1 : left.since > right.since ? 1 : 0) || left.index - right.index)
+      .forEach(({ entry }) => {
         const key = identityKey(entry.identity);
-        if (key) shownIdentities.delete(`${provider}|${key}`);
+        if (key && !owners.has(key)) {
+          owners.set(key, entry);
+        }
+      });
+
+    const group: AccountEntry[] = [];
+    for (const { entry, waiting } of listed) {
+      const key = identityKey(entry.identity);
+      const owner = key ? owners.get(key) : undefined;
+      if (owner && owner !== entry) {
+        duplicates.push({ account: entry, shownAs: owner.label });
+      } else if (waiting) {
+        // Not claimed while pending, so answering Show cannot turn it into a duplicate of itself.
         pending.push(entry);
+      } else {
+        group.push(entry);
       }
     }
     shown.push(...distinctAccountLabels(group));
@@ -241,6 +346,8 @@ export interface AccountServiceDependencies {
   /** "New Claude account found: x@… — Show / Ignore". Nothing appears until answered. */
   readonly askToShow?: (account: AccountEntry, message: string) => PromiseLike<"show" | "ignore" | undefined>;
   readonly warn?: (message: string) => void;
+  /** A shown (or repeating) login folder is now signed in to someone else; told once per change. */
+  readonly identityChanged?: (change: AccountIdentityChange) => void;
 }
 
 /**
@@ -260,6 +367,9 @@ export class AccountService {
   private signature = "";
   /** Providers whose default folder holds a login, so the first-run message never names an empty one. */
   private defaultLogins = new Set<AccountProviderId>();
+  /** Each known folder's credential-file write time at the last read, so a check reads only what changed. */
+  private writeTimes = new Map<string, number | undefined>();
+  private checking: Promise<boolean> | undefined;
   private disposed = false;
 
   public constructor(private readonly dependencies: AccountServiceDependencies) {
@@ -368,8 +478,10 @@ export class AccountService {
         : inherited.map((folder) => folder.id).filter((id) => !state.ignored.includes(id) && !state.shown.includes(id));
       this.state = { ...state, shown: [...state.shown, ...moved], lastScanAt: this.now(), standardMain: true };
     }
+    const switched = this.recordIdentities();
     await this.dependencies.saveState(this.currentState());
     this.apply();
+    this.announceSwitches(switched);
     if (firstRun) {
       this.announceFirstRun();
     }
@@ -380,7 +492,45 @@ export class AccountService {
   /** Re-reads `usageai.accounts` and the known folders, without listing the home folder again. */
   public async reload(): Promise<void> {
     await this.readInputs();
+    const before = this.state;
+    const switched = this.recordIdentities();
+    if (this.state !== before) {
+      await this.dependencies.saveState(this.currentState());
+    }
     this.apply();
+    this.announceSwitches(switched);
+  }
+
+  /**
+   * Looks at each known login folder's credential file and re-reads the logins only when one was
+   * written since the last read, so a folder signed in to someone else is noticed without waiting
+   * for the daily scan. Nothing is parsed while nothing changed. True when the logins were re-read.
+   */
+  public checkForChanges(): Promise<boolean> {
+    this.checking ??= this.changedSinceLastRead()
+      .then(async (changed) => {
+        if (changed && !this.disposed) {
+          await this.reload();
+        }
+        return changed;
+      })
+      .finally(() => {
+        this.checking = undefined;
+      });
+    return this.checking;
+  }
+
+  private async changedSinceLastRead(): Promise<boolean> {
+    for (const [file, time] of this.writeTimes) {
+      if (await this.modifiedTime(file) !== time) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private async modifiedTime(file: string): Promise<number | undefined> {
+    return (this.fileSystem().modifiedTime ?? nodeAccountFileSystem.modifiedTime)?.(file);
   }
 
   /** What the user answered for a found login, so a change can be undone exactly. */
@@ -449,6 +599,26 @@ export class AccountService {
     const defaults = this.defaultFolders();
     const defaultIds = new Set(defaults.map((entry) => `${entry.provider}:${accountIdForPath(entry.path)}`));
     const settings = sanitizeAccountSettings(this.dependencies.settings());
+    // Taken before the identities are read, so a sign-in written during the read is seen next time.
+    const credentialFiles = new Set([
+      ...defaults,
+      ...settings.entries,
+      ...this.discovered,
+    ].map((entry) => path.join(entry.path, credentialFileName(entry.provider))));
+    const writeTimes = new Map<string, number | undefined>();
+    for (const file of credentialFiles) {
+      writeTimes.set(file, await this.modifiedTime(file));
+    }
+    // Claude can keep its token outside the folder (the macOS Keychain, Windows Credential Manager),
+    // leaving no credential file to watch: the profile a sign-in rewrites stands in for it. It is
+    // written often, but the check runs only once a minute.
+    for (const entry of [...defaults, ...settings.entries, ...this.discovered]) {
+      if (entry.provider === "claude" && writeTimes.get(path.join(entry.path, credentialFileName(entry.provider))) === undefined) {
+        const profile = await claudeProfilePath(entry.path, this.dependencies.home(), (file) => this.fileSystem().isFile(file));
+        writeTimes.set(profile, await this.modifiedTime(profile));
+      }
+    }
+    this.writeTimes = writeTimes;
     const rejected = [...settings.rejected];
     const configured: AccountCandidate<AccountSetting>[] = [];
     const unavailable: { setting: AccountSetting; problem: string }[] = [];
@@ -489,6 +659,109 @@ export class AccountService {
       this.dependencies.warn?.(warning);
     }
     this.lastWarning = warning;
+  }
+
+  /** Every login folder just read, once per unit key: the main logins, added folders, found ones. */
+  private knownLogins(): Array<{ readonly unit: string; readonly identity: AccountIdentity }> {
+    const defaultIds = new Map(this.input.defaults.map((candidate) =>
+      [`${candidate.source.provider}:${accountIdForPath(candidate.source.path)}`, candidate.source.provider]));
+    const logins = new Map<string, AccountIdentity>();
+    const add = (unit: string, identity: AccountIdentity): void => {
+      if (!logins.has(unit)) logins.set(unit, identity);
+    };
+    for (const candidate of this.input.defaults) {
+      add(candidate.source.provider, candidate.identity);
+    }
+    for (const candidate of this.input.configured) {
+      const id = accountIdForPath(candidate.source.path);
+      add(defaultIds.get(`${candidate.source.provider}:${id}`) ?? unitKey(candidate.source.provider, id), candidate.identity);
+    }
+    for (const candidate of this.input.discovered) {
+      add(unitKey(candidate.source.provider, candidate.source.id), candidate.identity);
+    }
+    return [...logins].map(([unit, identity]) => ({ unit, identity }));
+  }
+
+  /**
+   * Remembers who each login folder holds and since when. The first record of all, and the main
+   * login's first reading, leave the time out (earliest); a folder first seen later, or one now
+   * signed in to someone else, gets the current time. A folder whose profile cannot be read keeps
+   * its record, so signing back in to the same person is no switch. Returns the folders that switched.
+   */
+  private recordIdentities(): Array<{ readonly unit: string; readonly previous?: string }> {
+    const state = this.state;
+    if (!state) {
+      return [];
+    }
+    const before = state.identities;
+    const next: Record<string, RememberedIdentity> = { ...before };
+    const switched: Array<{ unit: string; previous?: string }> = [];
+    const known = this.knownLogins();
+    let changed = before === undefined;
+    for (const { unit, identity } of known) {
+      const key = identityKey(identity);
+      if (!key) {
+        continue;
+      }
+      const person = describePerson(identity).slice(0, maxPersonCharacters);
+      const previous = before?.[unit];
+      let since: number | undefined;
+      if (!previous) {
+        since = before === undefined || !unit.includes("@") ? undefined : this.now();
+      } else if (previous.key === key) {
+        since = previous.since;
+      } else {
+        since = this.now();
+        switched.push({ unit, ...(previous.person ? { previous: previous.person } : {}) });
+      }
+      const record: RememberedIdentity = { key, ...(since !== undefined ? { since } : {}), person };
+      if (!previous || previous.key !== record.key || previous.since !== record.since || previous.person !== record.person) {
+        next[unit] = record;
+        changed = true;
+      }
+    }
+    // Folders no longer read keep their record (one may come back), the oldest dropped past the bound.
+    const current = new Set(known.map((login) => login.unit));
+    for (const unit of Object.keys(next)) {
+      if (Object.keys(next).length <= maxRememberedAnswers) break;
+      if (!current.has(unit)) {
+        delete next[unit];
+        changed = true;
+      }
+    }
+    if (changed) {
+      this.state = { ...state, identities: next };
+    }
+    return switched;
+  }
+
+  /** Tells the user about each shown or repeating folder now signed in to someone else. */
+  private announceSwitches(switched: ReturnType<AccountService["recordIdentities"]>): void {
+    if (this.disposed || !this.dependencies.identityChanged) {
+      return;
+    }
+    for (const { unit, previous } of switched) {
+      const duplicate = this.resolved.duplicates.find((entry) => entry.account.unitKey === unit);
+      const account = duplicate?.account ?? this.resolved.shown.find((entry) => entry.unitKey === unit);
+      // A found folder that only ever repeated someone was never shown or asked about: its change
+      // is recorded silently. One the user answered with Show was theirs to see.
+      if (!account || (duplicate && account.source === "found" && !this.currentState().shown.includes(account.id))) {
+        continue;
+      }
+      const current = describePerson(account.identity);
+      const which = `The ${loginNames[account.provider]} login in ${displayFolder(account.path, this.dependencies.home())}`;
+      const was = previous ? ` (was ${previous})` : "";
+      const message = duplicate
+        ? `${which} is now signed in to ${current}${was}, the account ${duplicate.shownAs} already shows, so it is hidden.`
+        : `${which} is now signed in to ${current}${was}.`;
+      this.dependencies.identityChanged({
+        account,
+        current,
+        ...(previous ? { previous } : {}),
+        ...(duplicate ? { shownAs: duplicate.shownAs } : {}),
+        message,
+      });
+    }
   }
 
   private apply(): void {

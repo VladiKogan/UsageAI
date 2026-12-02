@@ -139,6 +139,7 @@ internal sealed class UsageApplicationContext : ApplicationContext
         {
             _accounts.AccountsChanged += OnAccountsChanged;
             _accounts.NoticesChanged += OnNoticesChanged;
+            _accounts.RecordIdentity = (unitKey, identity) => _service.RecordIdentity(unitKey, identity);
             _popup.SetNotices(_accounts.Notices);
         }
 
@@ -362,6 +363,13 @@ internal sealed class UsageApplicationContext : ApplicationContext
             _service.ApplySettings();
         }
 
+        // A repeat is not polled: a folder signed back in to its own person shows again here, read
+        // on the next poll.
+        if (_accounts.RecheckRepeatedLogins())
+        {
+            _service.ApplySettings();
+        }
+
         if (atStartup)
         {
             // An inherited CLAUDE_CONFIG_DIR / CODEX_HOME login is offered even with scanning off.
@@ -397,7 +405,11 @@ internal sealed class UsageApplicationContext : ApplicationContext
 
         var before = _clients.Select(client => client.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
         _clients = _accounts.CreateClients(_defaultClients).ToArray();
-        foreach (var removed in before.Where(id => !_clients.Any(client => client.Id.Equals(id, StringComparison.OrdinalIgnoreCase))))
+        // Only an account that is gone loses its records. One that became a repeat keeps them, so
+        // they are there again when its folder is signed back in to its own person.
+        foreach (var removed in before.Where(id =>
+                     !_clients.Any(client => client.Id.Equals(id, StringComparison.OrdinalIgnoreCase)) &&
+                     _settings.FindAccount(id) is null))
         {
             _service.ForgetHistory(removed);
         }
@@ -425,9 +437,21 @@ internal sealed class UsageApplicationContext : ApplicationContext
         _syncContext.Post(
             _ =>
             {
-                if (!_disposed && !_isExiting)
+                if (_disposed || _isExiting || _accounts is null)
                 {
-                    _accounts?.NotifyIdentityChanged(eventArgs.UnitKey, eventArgs.Previous, eventArgs.Current);
+                    return;
+                }
+
+                var message = _accounts.NotifyIdentityChanged(eventArgs.UnitKey, eventArgs.Previous, eventArgs.Current);
+                // The banner waits in the popup; a notification says it happened when it happened,
+                // since a folder signed in to someone else otherwise goes unseen until then.
+                if (_settings.NotificationsEnabled)
+                {
+                    _trayIcon.ShowBalloonTip(
+                        8_000,
+                        Trim($"{AccountDiscovery.ProviderName(ProviderKey.ProviderOf(eventArgs.UnitKey))} account changed", MaximumBalloonTitle),
+                        Trim(message, MaximumBalloonText),
+                        ToolTipIcon.Warning);
                 }
             },
             null);
@@ -458,13 +482,18 @@ internal sealed class UsageApplicationContext : ApplicationContext
                 }
 
                 break;
-            default:
+            case AccountNoticeKind.IdentityChanged when notice.UnitKey is { } changedKey:
+                // Sign back in…: the folder's own sign-in, in Settings where its account is listed.
                 _accounts.Dismiss(notice);
                 if (primary)
                 {
-                    OpenAddAccount(notice.ProviderId);
+                    OpenSettings(SettingsForm.AccountsSection);
+                    _openSettings?.ReauthenticateAccount(changedKey, notice.Previous);
                 }
 
+                break;
+            default:
+                _accounts.Dismiss(notice);
                 break;
         }
     }

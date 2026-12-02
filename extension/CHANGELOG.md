@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+### Fixed
+
+- **A login folder signed in to someone else no longer hides the account that did not change.**
+  When the standard `~/.claude` (or `~/.codex`) folder was signed in to the person an extra
+  account already showed, the extra account became the duplicate and the main card showed the
+  other person's usage under its old name. The folder that switched is now the duplicate, and it
+  shows again once it is signed back in.
+- **A switch of account is announced within a minute.** A warning names the folder, the new and
+  previous person, and whether another account already shows them, with "Sign Back In…" (which
+  opens that folder's own sign-in) and "Keep". Only the credential files' write times are checked
+  each minute; the logins are read again only when one of them changed.
+
 ### Security
 
 - **The packaging tools use `minimatch` 11.0.10, clearing a high-severity advisory.** Versions
