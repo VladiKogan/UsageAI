@@ -63,6 +63,14 @@ internal sealed class ProviderAccount
     /// <summary>The organisation or workspace name, used to tell two logins of one email apart.</summary>
     public string? Organization { get; set; }
 
+    /// <summary>
+    /// Since when this folder has been signed in to <see cref="Identity"/>: set when UsageAI adds the
+    /// folder and whenever it switches to someone else. Null for a main login's first reading and for
+    /// records older than the field, which count as the earliest. When two folders hold one person,
+    /// the one that had them first stays shown and the folder that switched is the repeat.
+    /// </summary>
+    public DateTimeOffset? IdentitySinceUtc { get; set; }
+
     /// <summary>Found later and not yet answered with Show or Ignore, so it is not shown yet.</summary>
     public bool Pending { get; set; }
 

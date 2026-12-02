@@ -146,6 +146,13 @@ internal sealed partial class SettingsForm
             if (!_loadingAccounts && !_loading && eventArgs.NewValue != eventArgs.CurrentValue &&
                 _accountList.Items[eventArgs.Index] is AccountEntry entry)
             {
+                if (_settings.FindAccount(entry.Key)?.DuplicateOf is not null)
+                {
+                    // A repeat shows nothing of its own; its line says which account shows it.
+                    eventArgs.NewValue = eventArgs.CurrentValue;
+                    return;
+                }
+
                 SetAccountShown(entry.Key, eventArgs.NewValue == CheckState.Checked);
             }
         };
@@ -233,8 +240,9 @@ internal sealed partial class SettingsForm
             .ThenBy(AccountOrder)
             .ThenBy(key => key, StringComparer.OrdinalIgnoreCase);
 
+    /// <summary>Ticked only when the account has a tile: a repeat is not shown, whatever its own choice.</summary>
     private bool AccountShown(string key) =>
-        _settings.FindAccount(key) is not { } account || (!account.Hidden && !account.Pending);
+        _settings.FindAccount(key) is not { } account || (!account.Hidden && !account.Pending && account.DuplicateOf is null);
 
     private bool AccountAlerts(string key) => _settings.FindAccount(key)?.Alerts ?? true;
 
@@ -290,6 +298,11 @@ internal sealed partial class SettingsForm
     private string StatusText(string key)
     {
         var status = _accountStatuses.FirstOrDefault(candidate => candidate.ProviderId.Equals(key, StringComparison.OrdinalIgnoreCase));
+        if (_settings.FindAccount(key)?.DuplicateOf is { } repeated)
+        {
+            return $"Not read: signed in to the same account as {repeated}";
+        }
+
         return status is null ? "Not read yet"
             : status.Error is { } error && error.Contains("not found at", StringComparison.OrdinalIgnoreCase) ? "Not found"
             : status.Error is { } failure && failure.Contains("expired", StringComparison.OrdinalIgnoreCase) ? "Expired"
@@ -520,7 +533,35 @@ internal sealed partial class SettingsForm
         ReloadAccounts();
     }
 
-    private void ReauthenticateSelectedAccount()
+    /// <summary>
+    /// The account banner's "Sign back in…" for a folder now signed in to someone else: selects the
+    /// account and offers its sign-in once the window is showing, naming who to sign in to.
+    /// </summary>
+    internal void ReauthenticateAccount(string key, string? signInAs)
+    {
+        ShowSection(AccountsSection);
+        var index = Enumerable.Range(0, _accountList.Items.Count)
+            .FirstOrDefault(index => _accountList.Items[index] is AccountEntry entry &&
+                                     entry.Key.Equals(key, StringComparison.OrdinalIgnoreCase), -1);
+        if (index < 0)
+        {
+            return;
+        }
+
+        _accountList.SelectedIndex = index;
+        if (IsHandleCreated)
+        {
+            BeginInvoke(() =>
+            {
+                if (!IsDisposed)
+                {
+                    ReauthenticateSelectedAccount(signInAs);
+                }
+            });
+        }
+    }
+
+    private void ReauthenticateSelectedAccount(string? signInAs = null)
     {
         if (SelectedAccountKey() is not { } key)
         {
@@ -539,14 +580,19 @@ internal sealed partial class SettingsForm
         // A folder UsageAI did not create is the user's: the command signs it in where it is.
         var folder = account?.Path ?? AccountDiscovery.DefaultFolder(providerId);
         var login = providerId == AccountDiscovery.CodexProviderId ? " login" : string.Empty;
-        var command = ProviderKey.IsDefault(key) ? (providerId == AccountDiscovery.CodexProviderId ? "codex" : "claude") + login
+        var command = ProviderKey.IsDefault(key) ? AccountCommands.SignInMain(providerId)
             : account?.Command is { } own && _accountActions?.Manager.Terminal is { } terminal &&
               terminal.IsOnUserPath() && File.Exists(terminal.FilePath(own)) ? own + login
             : AccountCommands.SignIn(providerId, folder);
+        // Claude Code signs in to another account from inside its session.
+        var choose = providerId == AccountDiscovery.CodexProviderId ? string.Empty
+            : signInAs is null ? "\n\nTo change account, type /login in Claude Code."
+            : $"\n\nIn Claude Code, type /login and sign in to {signInAs}.";
+        var whom = signInAs is null ? string.Empty : $"\n\nSign in to {signInAs}.";
         if (Confirm(new SettingsPrompt(
                 "Re-authenticate",
                 $"Sign {AccountDiscovery.ProviderName(providerId)} in again in a terminal",
-                $"Run this in PowerShell, then refresh UsageAI:\n\n{command}",
+                $"Run this in PowerShell, then refresh UsageAI:\n\n{command}{(choose.Length > 0 ? choose : whom)}",
                 "Copy command",
                 "Close")))
         {

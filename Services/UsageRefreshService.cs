@@ -473,9 +473,16 @@ internal sealed class UsageRefreshService : IDisposable
     /// </summary>
     public void ForgetHistory(string unitKey)
     {
+        // The records set aside for the people the folder held before go too.
+        var parked = ParkedKey(unitKey, string.Empty);
         _notifications.Forget(unitKey);
-        _history.RemoveAll(sample => sample.ProviderId.Equals(unitKey, StringComparison.OrdinalIgnoreCase));
-        UsageHistoryStore.RemoveProvider(unitKey);
+        _notifications.ForgetStartingWith(parked);
+        _history.RemoveAll(sample =>
+            sample.ProviderId.Equals(unitKey, StringComparison.OrdinalIgnoreCase) ||
+            sample.ProviderId.StartsWith(parked, StringComparison.OrdinalIgnoreCase));
+        UsageHistoryStore.RemoveProviders(providerId =>
+            providerId.Equals(unitKey, StringComparison.OrdinalIgnoreCase) ||
+            providerId.StartsWith(parked, StringComparison.OrdinalIgnoreCase));
     }
 
     public void Dispose()
@@ -512,9 +519,13 @@ internal sealed class UsageRefreshService : IDisposable
                 _identityChecks[providerId] = (stamp, now);
             }
 
-            if (result.Identity is { } identity)
+            // The reading that shows a folder now signed in to someone else is not recorded: that
+            // person may be one another account already shows, and the folder is only marked as
+            // its repeat once the change is announced, so recording it would count their usage
+            // twice. The next reading is recorded as usual.
+            if (result.Identity is { } identity && RecordIdentity(providerId, identity, fromReading: true))
             {
-                ObserveIdentity(providerId, identity);
+                return;
             }
 
             var raised = _notifications.Evaluate(snapshot with { ProviderName = AlertName(providerId, snapshot.ProviderName) }, _settings, now);
@@ -564,34 +575,86 @@ internal sealed class UsageRefreshService : IDisposable
     }
 
     /// <summary>
-    /// Records who a login folder is signed in to. The first reading is kept silently; a different
-    /// person later starts the key afresh and is announced.
+    /// Records who a login folder is signed in to: after a reading, or when
+    /// <see cref="AccountManager"/> reads a repeat's folder again. The first reading is kept
+    /// silently. A different person later sets the previous one's history and alert memory aside
+    /// under <see cref="ParkedKey"/>, brings back any the new person left there, and is announced;
+    /// so a folder signed in to someone else by mistake and back again loses nothing. Returns true
+    /// when the folder switched person.
     /// </summary>
-    private void ObserveIdentity(string unitKey, AccountIdentity identity)
+    public bool RecordIdentity(string unitKey, AccountIdentity identity, bool fromReading = false)
     {
         var hash = identity.Hash;
         var account = _settings.FindAccount(unitKey);
         if (account?.Identity == hash)
         {
-            return;
+            return false;
         }
 
         account ??= _settings.EnsureAccount(unitKey);
-        var previous = account.Identity is null ? null : account.Email ?? "another account";
-        var changed = account.Identity is not null;
+        var previousHash = account.Identity;
+        var previous = previousHash is null ? null : AccountManager.DescribePerson(account.Email, account.Organization, "another account");
         account.Identity = hash;
         account.Email = identity.Email;
         account.Organization = identity.OrganizationName;
         _accountsChanged = true;
-        if (!changed)
+        if (previousHash is null)
         {
-            return;
+            return false;
         }
 
-        ForgetHistory(unitKey);
+        account.IdentitySinceUtc = DateTimeOffset.UtcNow;
+        SwapHistory(unitKey, previousHash, hash);
+        if (!fromReading && _statuses.TryGetValue(unitKey, out var status))
+        {
+            // The reading on screen is the previous person's; the next poll reads the new one.
+            _statuses[unitKey] = status with { Snapshot = null, Error = null, LastUpdated = null };
+        }
+
+        if (!fromReading)
+        {
+            _settings.Save();
+            _accountsChanged = false;
+        }
+
         AccountIdentityChanged?.Invoke(
             this,
-            new AccountIdentityChangedEventArgs(unitKey, previous, identity.Email ?? account.DisplayLabel));
+            new AccountIdentityChangedEventArgs(
+                unitKey,
+                previous,
+                AccountManager.DescribePerson(identity.Email, identity.OrganizationName, account.DisplayLabel)));
+        return true;
+    }
+
+    /// <summary>
+    /// The key a person's records are kept under while their folder is signed in to someone else.
+    /// No shown unit ever has it, so nothing reads it until <see cref="SwapHistory"/> brings it back;
+    /// it ages out with the history retention and the alert memory's own expiry.
+    /// </summary>
+    internal static string ParkedKey(string unitKey, string identityHash) => $"{unitKey}#{identityHash}";
+
+    /// <summary>Sets <paramref name="unitKey"/>'s records aside for the person who left and restores the new person's.</summary>
+    private void SwapHistory(string unitKey, string previousHash, string hash)
+    {
+        var parked = ParkedKey(unitKey, previousHash);
+        var restored = ParkedKey(unitKey, hash);
+        _notifications.Rename(unitKey, parked);
+        _notifications.Rename(restored, unitKey);
+        for (var index = 0; index < _history.Count; index++)
+        {
+            var sample = _history[index];
+            if (sample.ProviderId.Equals(unitKey, StringComparison.OrdinalIgnoreCase))
+            {
+                _history[index] = sample with { ProviderId = parked };
+            }
+            else if (sample.ProviderId.Equals(restored, StringComparison.OrdinalIgnoreCase))
+            {
+                _history[index] = sample with { ProviderId = unitKey };
+            }
+        }
+
+        UsageHistoryStore.RenameProvider(unitKey, parked);
+        UsageHistoryStore.RenameProvider(restored, unitKey);
     }
 
     /// <summary>The provider name an alert's title carries: with the account when the provider shows several.</summary>

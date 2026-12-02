@@ -163,6 +163,7 @@ internal static class Program
         ("your own terminal commands are found for their login folder", AccountTests.TestUserTerminalCommandsAreFoundAsync),
         ("the main login is the standard folder; an inherited one is found and migrated", AccountTests.TestStandardFolderAndMigrationAsync),
         ("settings account list selects on click, passes the wheel on and shows live status", AccountTests.TestAccountListClicksWheelAndLiveStatusAsync),
+        ("the folder that switched person is the repeat, and shows again once signed back in", AccountTests.TestSwitchedFolderIsTheRepeatAsync),
         ("an in-app update leaves a note for the copy that starts after it", UpdateFlowTests.TestUpdateHandoffAsync),
         ("the update progress window steps through each stage", UpdateFlowTests.TestUpdateProgressWindowAsync),
         ("Windows closing the app for an installer exits it at once", UpdateFlowTests.TestEndSessionExitsAsync),

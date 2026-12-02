@@ -1,0 +1,343 @@
+import assert from "node:assert/strict";
+import { mkdir, mkdtemp, rm, utimes, writeFile } from "node:fs/promises";
+import * as os from "node:os";
+import * as path from "node:path";
+import test from "node:test";
+import {
+  AccountService,
+  describePerson,
+  displayFolder,
+  resolveAccounts,
+  sanitizeAccountState,
+  type AccountIdentityChange,
+  type AccountState,
+  type ResolveAccountsInput,
+} from "../src/account-service";
+import { accountIdForPath, identityKey, type AccountEntry, type AccountIdentity } from "../src/accounts";
+import { keepAction, offerSignBackIn, signBackInAction, type SignBackInDependencies } from "../src/sign-back-in";
+
+const home = path.resolve(os.tmpdir(), "usageai-identity-home");
+const folder = (name: string): string => path.join(home, name);
+const personal: AccountIdentity = { email: "me@example.com", organizationId: "org-me", organizationName: "me@example.com's Organization" };
+const team: AccountIdentity = { email: "team@example.com", organizationId: "org-team", organizationName: "Example Team" };
+const key = (identity: AccountIdentity): string => identityKey(identity)!;
+
+/** The main login and an added "Team" folder, holding the given people. */
+function input(main: AccountIdentity, extra: AccountIdentity, state: AccountState): ResolveAccountsInput {
+  return {
+    defaults: [{ source: { provider: "claude", path: folder(".claude") }, identity: main }],
+    configured: [{ source: { provider: "claude", path: folder("team"), label: "Team", hidden: false }, identity: extra }],
+    discovered: [],
+    state,
+  };
+}
+
+const teamUnit = `claude@${accountIdForPath(folder("team"))}`;
+const labels = (entries: readonly AccountEntry[]): string[] => entries.map((entry) => entry.label);
+
+test("the login folder that switched to a shown person is the repeat, the main login included", () => {
+  // The main login was signed in to the team's person after the team folder had them.
+  const switched = resolveAccounts(input(team, team, {
+    shown: [],
+    ignored: [],
+    identities: {
+      claude: { key: key(team), since: 2_000 },
+      [teamUnit]: { key: key(team) },
+    },
+  }));
+  assert.deepEqual(labels(switched.shown), ["Team"]);
+  assert.deepEqual(switched.duplicates.map((entry) => [entry.account.unitKey, entry.shownAs]), [["claude", "Team"]]);
+
+  // Read before its new person was recorded, a folder counts as the one that just switched.
+  const unrecorded = resolveAccounts(input(team, team, {
+    shown: [],
+    ignored: [],
+    identities: { claude: { key: key(personal) }, [teamUnit]: { key: key(team), since: 1_000 } },
+  }));
+  assert.deepEqual(unrecorded.duplicates.map((entry) => entry.account.unitKey), ["claude"]);
+
+  // Switched back, both show again, the main login first.
+  const restored = resolveAccounts(input(personal, team, {
+    shown: [],
+    ignored: [],
+    identities: { claude: { key: key(personal), since: 3_000 }, [teamUnit]: { key: key(team) } },
+  }));
+  assert.deepEqual(labels(restored.shown), [personal.email, "Team"]);
+  assert.equal(restored.duplicates.length, 0);
+
+  // The added folder switching to the main login's person is the repeat in turn.
+  const extraSwitched = resolveAccounts(input(personal, personal, {
+    shown: [],
+    ignored: [],
+    identities: { claude: { key: key(personal) }, [teamUnit]: { key: key(personal), since: 4_000 } },
+  }));
+  assert.deepEqual(labels(extraSwitched.shown), [personal.email]);
+  assert.deepEqual(extraSwitched.duplicates.map((entry) => [entry.account.unitKey, entry.shownAs]), [[teamUnit, personal.email]]);
+});
+
+test("with no switch recorded, one person keeps today's order: main, then added, then found", () => {
+  const found = { provider: "claude" as const, path: folder(".claude-lab"), id: accountIdForPath(folder(".claude-lab")) };
+  const withFound = (state: AccountState): ResolveAccountsInput => ({ ...input(team, team, state), discovered: [{ source: found, identity: team }] });
+
+  for (const state of [
+    { shown: [found.id], ignored: [] },
+    { shown: [found.id], ignored: [], identities: {} },
+    { shown: [found.id], ignored: [], identities: { claude: { key: key(team) }, [teamUnit]: { key: key(team) } } },
+    { shown: [found.id], ignored: [], identities: { claude: { key: key(team), since: 5 }, [teamUnit]: { key: key(team), since: 5 }, [`claude@${found.id}`]: { key: key(team), since: 5 } } },
+  ] satisfies AccountState[]) {
+    const resolved = resolveAccounts(withFound(state));
+    assert.deepEqual(labels(resolved.shown), [team.email]);
+    assert.deepEqual(resolved.duplicates.map((entry) => [entry.account.label, entry.shownAs]), [["Team", team.email], [team.email, team.email]]);
+  }
+});
+
+test("a found folder waiting for an answer never claims a person", () => {
+  const found = { provider: "claude" as const, path: folder(".claude-lab"), id: accountIdForPath(folder(".claude-lab")) };
+  const other = { provider: "claude" as const, path: folder(".claude-other"), id: accountIdForPath(folder(".claude-other")) };
+  // It has held the person longest, but nobody answered for it: the main login keeps showing them.
+  const resolved = resolveAccounts({
+    defaults: [{ source: { provider: "claude", path: folder(".claude") }, identity: team }],
+    configured: [],
+    discovered: [{ source: found, identity: team }],
+    state: { shown: [], ignored: [], identities: { claude: { key: key(team), since: 9_000 }, [`claude@${found.id}`]: { key: key(team) } } },
+  });
+  assert.deepEqual(resolved.shown.map((entry) => entry.unitKey), ["claude"]);
+  assert.deepEqual(resolved.duplicates.map((entry) => [entry.account.id, entry.shownAs]), [[found.id, team.email]]);
+  assert.equal(resolved.pending.length, 0);
+
+  // Two waiting folders with one person are both asked about; neither repeats the other.
+  const waiting = resolveAccounts({
+    defaults: [{ source: { provider: "claude", path: folder(".claude") }, identity: personal }],
+    configured: [],
+    discovered: [{ source: found, identity: team }, { source: other, identity: team }],
+    state: { shown: [], ignored: [], identities: { [`claude@${found.id}`]: { key: key(team) } } },
+  });
+  assert.deepEqual(waiting.pending.map((entry) => entry.id), [found.id, other.id]);
+  assert.equal(waiting.duplicates.length, 0);
+});
+
+test("remembered identities are sanitized: known unit keys, bounded, no other fields", () => {
+  const state = sanitizeAccountState({
+    shown: [],
+    ignored: [],
+    identities: {
+      claude: { key: "me@example.com|org-me", since: 5, person: "me@example.com\u0007", token: "secret" },
+      "codex@1a2b3c4d": { key: "c@example.com|", since: -1 },
+      "copilot": { key: "x" },
+      "claude@nothex!!": { key: "x" },
+      "claude@aaaaaaaa": { key: "" },
+      "claude@bbbbbbbb": "not an object",
+      "codex@cccccccc": { key: "k".repeat(600) },
+    },
+  });
+  assert.deepEqual(state?.identities, {
+    claude: { key: "me@example.com|org-me", since: 5, person: "me@example.com" },
+    "codex@1a2b3c4d": { key: "c@example.com|" },
+  });
+  assert.equal(sanitizeAccountState({ shown: [], ignored: [], identities: [] })?.identities, undefined);
+  const many = Object.fromEntries(Array.from({ length: 300 }, (_, index) => [`claude@${index.toString(16).padStart(8, "0")}`, { key: `k${index}` }]));
+  assert.equal(Object.keys(sanitizeAccountState({ shown: [], ignored: [], identities: many })?.identities ?? {}).length, 256);
+});
+
+test("a person is named by email, with an organization only when it adds something", () => {
+  assert.equal(describePerson(personal), "me@example.com");
+  assert.equal(describePerson(team), "team@example.com (Example Team)");
+  assert.equal(describePerson({ email: "a@example.com", organizationName: " " }), "a@example.com");
+  assert.equal(describePerson({ organizationName: "Example Team" }), "Example Team");
+  assert.equal(describePerson({}), "another account");
+  assert.equal(displayFolder(path.join(home, ".claude"), home), `~${path.sep}.claude`);
+  assert.equal(displayFolder(path.join(os.tmpdir(), "elsewhere"), home), path.join(os.tmpdir(), "elsewhere"));
+  assert.equal(displayFolder(home, home), home);
+});
+
+async function writeClaudeProfile(file: string, identity: AccountIdentity): Promise<void> {
+  await writeFile(file, JSON.stringify({
+    oauthAccount: { emailAddress: identity.email, organizationUuid: identity.organizationId, organizationName: identity.organizationName },
+  }), "utf8");
+}
+
+test("a login folder signed in to someone else is noticed from its credential file and announced once", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "usageai-identity-switch-"));
+  try {
+    const main = path.join(root, ".claude");
+    const teamFolder = path.join(root, "profiles", "team");
+    for (const login of [main, teamFolder]) {
+      await mkdir(login, { recursive: true });
+      await writeFile(path.join(login, ".credentials.json"), JSON.stringify({ claudeAiOauth: { accessToken: "token-value" } }), "utf8");
+    }
+    const mainCredentials = path.join(main, ".credentials.json");
+    const mainProfile = path.join(root, ".claude.json");
+    await writeClaudeProfile(mainProfile, personal);
+    await writeClaudeProfile(path.join(teamFolder, ".claude.json"), team);
+    let written = 1_000_000;
+    const touch = async (file: string): Promise<void> => {
+      written += 60;
+      await utimes(file, written, written);
+    };
+    await touch(mainCredentials);
+
+    let saved: unknown = { shown: [], ignored: [], lastScanAt: 1, standardMain: true };
+    let now = 10_000;
+    const changes: AccountIdentityChange[] = [];
+    const service = new AccountService({
+      home: () => root,
+      environment: () => ({}),
+      settings: () => [{ provider: "claude", path: teamFolder, label: "Team" }],
+      loadState: () => saved,
+      saveState: (state) => { saved = state; },
+      now: () => now,
+      identityChanged: (change) => changes.push(change),
+    });
+    const claudeCards = (): string[] => service.accounts.filter((account) => account.provider === "claude").map((account) => account.label);
+
+    // An upgrade: both folders are recorded with no time, so neither counts as having switched.
+    await service.scan();
+    assert.deepEqual(claudeCards(), [personal.email, "Team"]);
+    const recorded = (saved as AccountState).identities ?? {};
+    assert.deepEqual(recorded.claude, { key: key(personal), person: personal.email });
+    assert.deepEqual(recorded[`claude@${accountIdForPath(teamFolder)}`], { key: key(team), person: "team@example.com (Example Team)" });
+    assert.doesNotMatch(JSON.stringify(saved), /token-value/);
+    assert.equal(await service.checkForChanges(), false);
+
+    // The main login signs in to the team's person: nothing is read until its credential file is written.
+    now = 20_000;
+    await writeClaudeProfile(mainProfile, team);
+    assert.equal(await service.checkForChanges(), false);
+    assert.deepEqual(claudeCards(), [personal.email, "Team"]);
+    await touch(mainCredentials);
+    assert.equal(await service.checkForChanges(), true);
+    assert.deepEqual(claudeCards(), ["Team"]);
+    assert.deepEqual(service.duplicates.map((entry) => [entry.account.unitKey, entry.shownAs]), [["claude", "Team"]]);
+    assert.equal(changes.length, 1);
+    assert.equal(
+      changes[0]?.message,
+      `The Claude Code login in ~${path.sep}.claude is now signed in to team@example.com (Example Team) (was me@example.com), the account Team already shows, so it is hidden.`,
+    );
+    assert.equal(changes[0]?.account.unitKey, "claude");
+    assert.equal(changes[0]?.previous, personal.email);
+    assert.equal(changes[0]?.shownAs, "Team");
+    assert.equal((saved as AccountState).identities?.claude?.since, 20_000);
+
+    // Told once: reading the same person again is no change.
+    await touch(mainCredentials);
+    assert.equal(await service.checkForChanges(), true);
+    await service.reload();
+    assert.equal(changes.length, 1);
+    assert.deepEqual(claudeCards(), ["Team"]);
+
+    // A sign-out leaves the record alone, so signing back in to the same person is no switch.
+    await writeFile(mainProfile, "{}", "utf8");
+    await touch(mainCredentials);
+    await service.checkForChanges();
+    await writeClaudeProfile(mainProfile, team);
+    await touch(mainCredentials);
+    await service.checkForChanges();
+    assert.equal(changes.length, 1);
+
+    // Signed back in to the previous person: both show again, and that is announced as well.
+    now = 30_000;
+    await writeClaudeProfile(mainProfile, personal);
+    await touch(mainCredentials);
+    assert.equal(await service.checkForChanges(), true);
+    assert.deepEqual(claudeCards(), [personal.email, "Team"]);
+    assert.equal(changes.length, 2);
+    assert.equal(
+      changes[1]?.message,
+      `The Claude Code login in ~${path.sep}.claude is now signed in to me@example.com (was team@example.com (Example Team)).`,
+    );
+    assert.equal(changes[1]?.shownAs, undefined);
+
+    // A folder first seen after the identities were recorded counts as the newest holder.
+    const later = path.join(root, ".claude-later");
+    await mkdir(later, { recursive: true });
+    await writeFile(path.join(later, ".credentials.json"), "{}", "utf8");
+    await writeClaudeProfile(path.join(later, ".claude.json"), team);
+    now = 40_000;
+    await service.scan();
+    assert.equal((saved as AccountState).identities?.[`claude@${accountIdForPath(later)}`]?.since, 40_000);
+    assert.equal(changes.length, 2);
+
+    // A found folder that only ever repeated someone was never shown: its switch is recorded silently.
+    assert.ok(service.duplicates.some((entry) => entry.account.path === later));
+    now = 50_000;
+    await writeClaudeProfile(path.join(later, ".claude.json"), personal);
+    await touch(path.join(later, ".credentials.json"));
+    assert.equal(await service.checkForChanges(), true);
+    assert.equal((saved as AccountState).identities?.[`claude@${accountIdForPath(later)}`]?.key, key(personal));
+    assert.equal(changes.length, 2);
+
+    // With no credential file (the token kept elsewhere), the profile a sign-in rewrites is watched.
+    await rm(mainCredentials);
+    assert.equal(await service.checkForChanges(), true);
+    now = 60_000;
+    await writeClaudeProfile(mainProfile, team);
+    await touch(mainProfile);
+    assert.equal(await service.checkForChanges(), true);
+    assert.equal(changes.length, 3);
+    assert.equal(changes[2]?.account.unitKey, "claude");
+    service.dispose();
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("the switch notice offers Sign Back In… and Keep, and signs in to the folder it names", async () => {
+  const main: AccountEntry = {
+    provider: "claude", id: "default", unitKey: "claude", path: folder(".claude"), source: "default", identity: team, label: "Personal", hidden: false,
+  };
+  const work: AccountEntry = {
+    provider: "codex", id: "1a2b3c4d", unitKey: "codex@1a2b3c4d", path: folder(".codex-work"), source: "found", identity: {}, label: "Work", hidden: false,
+  };
+  const change = (account: AccountEntry, previous?: string): AccountIdentityChange => ({
+    account, current: "team@example.com", ...(previous ? { previous } : {}), message: `notice for ${account.label}`,
+  });
+  const calls: string[] = [];
+  const logins: Array<{ environment: Readonly<Record<string, string | null>>; executable: string; args: readonly string[] }> = [];
+  let choice: string | undefined = keepAction;
+  let terminal = true;
+  let launch: { executable: string; args: readonly string[] } | undefined = { executable: "cli", args: ["--prefix"] };
+  const dependencies: SignBackInDependencies = {
+    ui: {
+      warn: async (message, ...actions) => { calls.push(`warn:${message}|${actions.join("|")}`); return choice; },
+      info: (message) => calls.push(`info:${message}`),
+      copy: async (text) => { calls.push(`copy:${text}`); },
+      runLogin: (options) => { logins.push(options); },
+    },
+    providerName: (provider) => provider === "claude" ? "Claude Code" : "Codex",
+    findLogin: async () => launch,
+    canRunLoginInTerminal: () => terminal,
+    environment: () => ({}),
+  };
+
+  assert.equal(await offerSignBackIn(dependencies, change(main, "me@example.com")), "kept");
+  assert.deepEqual(calls, [`warn:notice for Personal|${signBackInAction}|${keepAction}`]);
+  assert.equal(logins.length, 0);
+  choice = undefined;
+  assert.equal(await offerSignBackIn(dependencies, change(main)), "dismissed");
+
+  // The main login's terminal drops an inherited folder variable; Claude switches person with /login.
+  calls.length = 0;
+  choice = signBackInAction;
+  assert.equal(await offerSignBackIn(dependencies, change(main, "me@example.com")), "signIn");
+  assert.deepEqual(logins[0], { name: "UsageAI: Claude Code sign-in", environment: { CLAUDE_CONFIG_DIR: null }, executable: "cli", args: ["--prefix"] });
+  assert.equal(calls[1], "info:In the terminal, type /login and sign in to me@example.com.");
+
+  // Another account's terminal gets its own folder.
+  await offerSignBackIn(dependencies, change(work));
+  assert.deepEqual(logins[1]?.environment, { CODEX_HOME: folder(".codex-work") });
+  assert.deepEqual(logins[1]?.args, ["--prefix", "login"]);
+  assert.match(calls.at(-1) ?? "", /Sign in to the account it had before in the browser/);
+
+  // Without a terminal on this computer, or without the CLI, the command is copied.
+  terminal = false;
+  calls.length = 0;
+  await offerSignBackIn(dependencies, change(main, "me@example.com"));
+  assert.equal(calls[1], "copy:claude");
+  launch = undefined;
+  terminal = true;
+  calls.length = 0;
+  await offerSignBackIn(dependencies, change(work));
+  assert.match(calls[1] ?? "", /^copy:.*CODEX_HOME.*\.codex-work.*codex login$/);
+  assert.match(calls[2] ?? "", /^info:Run this in a terminal on this computer \(copied\)/);
+  assert.equal(logins.length, 2);
+});

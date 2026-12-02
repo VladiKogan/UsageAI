@@ -565,7 +565,6 @@ internal sealed class AppSettings
                 account.Source = AccountSource.Default;
                 account.Path = null;
                 account.Pending = false;
-                account.DuplicateOf = null;
                 account.Command = null;
                 account.UserCommands = Array.Empty<string>();
             }
@@ -586,6 +585,7 @@ internal sealed class AppSettings
             account.Identity = account.Identity is { Length: > 0 and <= 64 } identity && identity.All(char.IsAsciiLetterOrDigit)
                 ? identity
                 : null;
+            account.IdentitySinceUtc = account.Identity is null ? null : account.IdentitySinceUtc;
             account.DuplicateOf = BoundedText(account.DuplicateOf, 320);
             account.Command = TerminalCommands.NameProblem(account.Command) is null ? account.Command!.Trim() : null;
             account.UserCommands = (account.UserCommands ?? Array.Empty<string>())
