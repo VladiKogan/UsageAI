@@ -1808,6 +1808,8 @@ internal static class AccountTests
             // Signed in again, the profile catches up: the email comes back, still nothing announced.
             File.WriteAllText(profilePath, ClaudeProfile("me@example.com", "acct-personal", "org-personal", "Personal"));
             File.WriteAllText(credentialPath, ClaudeCredentials("acct-personal", "org-personal") + " ");
+            // Two writes this close can share a timestamp; a sign-in is what moves it forward.
+            File.SetLastWriteTimeUtc(credentialPath, DateTime.UtcNow.AddMinutes(1));
             await service.RefreshAsync(force: true, anyWindowVisible: false);
             Equal(0, changes.Count);
             Equal("me@example.com", settings.FindAccount(key)!.Email);
