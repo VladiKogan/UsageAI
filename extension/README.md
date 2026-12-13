@@ -4,9 +4,8 @@ See how much of your Codex, Claude Code, GitHub Copilot, and Google Gemini allow
 
 UsageAI gives you a clear dashboard in the Activity Bar and optional Status Bar readings for the providers you care about. It uses the provider sign-ins already available on your computer, so there is no separate UsageAI account to create.
 
-**Several accounts, side by side.** A personal Claude Pro next to a work Team plan, or two ChatGPT
-logins for Codex: each one gets its own card and, if you like, its own Status Bar reading, so you
-can see which account still has room before you switch. See [Multiple accounts](#multiple-accounts).
+**Several accounts, side by side:** a personal Claude Pro next to a work Team plan, or two ChatGPT
+logins for Codex, each on its own card. See [Multiple accounts](#multiple-accounts).
 
 ## Preview
 
@@ -40,60 +39,28 @@ You can also run **UsageAI: Show Usage**, **UsageAI: Refresh**, or **UsageAI: Op
 
 ## Multiple accounts
 
-Claude Code and Codex can show **every login you have at the same time**. Each account is a card
-of its own, titled "Claude Code · work" while a provider shows more than one, with its own limits,
-reset times and sign-in actions. A login is a folder of its own, the one the CLI uses through
-`CLAUDE_CONFIG_DIR` or `CODEX_HOME`.
+Claude Code and Codex can show **every login you have at once**, each as its own card ("Claude
+Code · work") with its own limits and reset times. A login is a folder of its own, the one the CLI
+uses through `CLAUDE_CONFIG_DIR` or `CODEX_HOME`.
 
-**Getting them in:**
+- **Found for you.** Folders in your home folder named like `.claude-work` or `.codex2` that hold
+  the provider's credential file are found at startup, once a day and on **UsageAI: Rescan
+  Accounts**, and shown only after you answer **Show**.
+- **Added by you.** **UsageAI: Add Account…** signs in to another account with the provider's own
+  CLI into a new folder such as `~/.claude-work`, or adds a login folder you already have. Added
+  folders are saved in `usageai.accounts`.
+- **Your way.** Drag cards anywhere (or Alt+Up / Alt+Down), and give any account its own Status
+  Bar reading in **UsageAI: Choose Status Bar Items…**.
+- **Kept straight.** The same person is never shown twice. If a folder is signed in to someone
+  another card already shows, that folder steps aside and you're told, with **Sign Back In…** or
+  **Keep**.
+- **One list.** **UsageAI: Manage Accounts…** renames, hides, shows and removes accounts, and
+  never changes a login folder.
 
-- **Found automatically.** Folders in your home folder whose name starts with `.claude` (such as
-  `.claude-work` or `.claude2`) that hold a `.credentials.json`, and `.codex…` folders that hold an
-  `auth.json`, are found when the extension starts, once a day, and when you run
-  **UsageAI: Rescan Accounts**. This is one listing of the home folder, never a search. A found
-  login is shown, and read, only after you answer **Show** (or **Ignore**), on the first run too.
-- **Added by you.** **UsageAI: Add Account…** (also under the dashboard's **Accounts** button)
-  either signs in to another account with the provider's own CLI (`claude auth login --claudeai`
-  or `codex login`) in an editor terminal, into a new folder such as `~/.claude-work` that your own
-  CLI can use too, or adds a login folder you already have. Added folders are saved in
-  `usageai.accounts`. Each folder must be an absolute, local path that holds the credential file.
-
-**Living with them:**
-
-- **Arrange freely.** Drag a card by its header, or press Alt+Up / Alt+Down, to put any account
-  anywhere — next to another provider if you like. The Status Bar follows the same order.
-- **One Status Bar reading per account.** Tick any account in **UsageAI: Choose Status Bar
-  Items…** so two Claude Code accounts can sit side by side, and pin each one's limits separately
-  with **UsageAI: Choose Status Bar Limits…**.
-- **Each account refreshes on its own.** An expired login goes stale on its own card only.
-- **One list to manage them.** **UsageAI: Manage Accounts…** (also under the **Accounts** button)
-  lists every Claude Code and Codex login UsageAI knows about, including hidden, ignored and
-  waiting ones, and any entry whose folder is gone or signed out. Pick one to rename it, hide or
-  show it, remove one you added, or open or copy its folder. A login folder is never deleted or
-  changed. The command writes `usageai.accounts` for you, so you never need to edit it by hand;
-  you can still give an account a `label` or `"hidden": true` there yourself.
-
-**Kept straight when logins move around:**
-
-- **No account is shown twice.** A login whose email and organization match an account already
-  shown is a repeat and is left out.
-- **The folder that switched is the one left out.** Sign a folder in to someone another card
-  already shows, and that folder steps aside; the account that kept its person keeps its card.
-- **A switch is announced within a minute.** A warning names the folder, who it is signed in to
-  now and who it was, with **Sign Back In…** (that folder's own sign-in) and **Keep**. Only the
-  credential files' write times are checked each minute.
-- **Your main login is always the standard `~/.claude` / `~/.codex`**, however the editor was
-  started. If it inherits `CLAUDE_CONFIG_DIR` or `CODEX_HOME`, the folder the variable names is
-  found as one more account instead of replacing the main one. The **Status Bar** checkboxes in
-  Settings follow the main login.
-
-UsageAI reads another account's folder only: it sends that login's token to the same Anthropic or
-ChatGPT endpoint as the main login's, and gives the folder to the Claude Code and Codex commands it
-runs as `CLAUDE_CONFIG_DIR` or `CODEX_HOME`. Environment overrides such as
-`USAGEAI_CLAUDE_OAUTH_TOKEN` and the Claude web session key apply to the main login alone.
-
-If adding or renaming an account says VS Code has not loaded UsageAI's account settings, the
-extension was updated while the window stayed open. Choose **Reload Window** and try again.
+Your main login is always `~/.claude` / `~/.codex`. Another account's token goes only to the same
+Anthropic or ChatGPT endpoint as the main login's, and environment overrides such as
+`USAGEAI_CLAUDE_OAUTH_TOKEN` apply to the main login alone.
+If adding an account says VS Code has not loaded UsageAI's account settings, choose **Reload Window**.
 
 ## Supported providers
 
