@@ -4,6 +4,18 @@ All notable changes to UsageAI are documented here.
 
 The project follows [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Fixed
+
+- **A Claude login is no longer hidden as a repeat because of an out-of-date profile.** Claude
+  Code does not always update the account named in `.claude.json` when a folder signs in to
+  another account, so a main login signed back in to a personal plan could still read as the team
+  account another folder shows, and that folder was hidden as its duplicate. Who is signed in now
+  comes from the account and organisation the login's own `.credentials.json` names, and the
+  profile's email and organisation name count only while they agree with it. Correcting the old
+  reading keeps the account's history and is not announced as a switch of account.
+
 ## [0.22.1] - 2026-12-13
 
 ### Fixed

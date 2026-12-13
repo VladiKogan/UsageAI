@@ -13,7 +13,15 @@ import {
   type AccountState,
   type ResolveAccountsInput,
 } from "../src/account-service";
-import { accountIdForPath, identityKey, type AccountEntry, type AccountIdentity } from "../src/accounts";
+import {
+  accountIdForPath,
+  correctsRememberedIdentity,
+  identityKey,
+  readClaudeIdentity,
+  rememberedIdentityKey,
+  type AccountEntry,
+  type AccountIdentity,
+} from "../src/accounts";
 import { keepAction, offerSignBackIn, signBackInAction, type SignBackInDependencies } from "../src/sign-back-in";
 
 const home = path.resolve(os.tmpdir(), "usageai-identity-home");
@@ -340,4 +348,115 @@ test("the switch notice offers Sign Back In… and Keep, and signs in to the fol
   assert.match(calls[1] ?? "", /^copy:.*CODEX_HOME.*\.codex-work.*codex login$/);
   assert.match(calls[2] ?? "", /^info:Run this in a terminal on this computer \(copied\)/);
   assert.equal(logins.length, 2);
+});
+
+async function writeClaudeLogin(
+  folderPath: string,
+  profilePath: string,
+  profile: { email: string; account: string; organization: string; name: string },
+  credentials: { account: string; organization: string },
+): Promise<void> {
+  await mkdir(folderPath, { recursive: true });
+  await writeFile(profilePath, JSON.stringify({
+    oauthAccount: { emailAddress: profile.email, accountUuid: profile.account, organizationUuid: profile.organization, organizationName: profile.name },
+  }), "utf8");
+  await writeFile(path.join(folderPath, ".credentials.json"), JSON.stringify({
+    claudeAiOauth: { accessToken: "token-value", refreshToken: "refresh-value", accountUuid: credentials.account, organizationUuid: credentials.organization },
+  }), "utf8");
+}
+
+test("a stale Claude profile is read through the account its credential file names", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "usageai-stale-profile-"));
+  try {
+    const login = path.join(root, "login");
+    const profile = path.join(login, ".claude.json");
+    const credentials = path.join(login, ".credentials.json");
+    const teamProfile = { email: "me@example.com", account: "acct-team", organization: "org-team", name: "Example Team" };
+    const staleKey = "me@example.com|org-team";
+
+    // Agreeing files: the profile's reading, as before.
+    await writeClaudeLogin(login, profile, teamProfile, { account: "acct-team", organization: "org-team" });
+    assert.deepEqual(await readClaudeIdentity(profile, credentials), { email: "me@example.com", organizationId: "org-team", organizationName: "Example Team" });
+
+    // Signed in to another account, the profile left behind.
+    await writeClaudeLogin(login, profile, teamProfile, { account: "acct-personal", organization: "org-personal" });
+    const corrected = await readClaudeIdentity(profile, credentials);
+    assert.deepEqual(corrected, { organizationId: "org-personal", staleKey });
+    assert.equal(identityKey(corrected), undefined);
+    assert.equal(rememberedIdentityKey(corrected), "|org-personal");
+    assert.equal(correctsRememberedIdentity(corrected, staleKey), true);
+    assert.equal(correctsRememberedIdentity(corrected, "|org-personal"), false);
+    assert.equal(correctsRememberedIdentity(corrected, undefined), false);
+    assert.equal(correctsRememberedIdentity(corrected, "other@example.com|org-9"), false);
+
+    // The same account in another organization keeps its email but not the other's name.
+    await writeClaudeLogin(login, profile, teamProfile, { account: "acct-team", organization: "org-personal" });
+    const sameAccount = await readClaudeIdentity(profile, credentials);
+    assert.deepEqual(sameAccount, { email: "me@example.com", organizationId: "org-personal", staleKey });
+    assert.equal(correctsRememberedIdentity(sameAccount, "|org-personal"), true);
+    assert.equal(correctsRememberedIdentity({ email: "me@example.com", organizationId: "org-personal" }, "|org-personal"), true);
+    assert.equal(correctsRememberedIdentity({ organizationId: "org-personal" }, "|org-x"), false);
+
+    // Credentials without the ids, unreadable, missing or not given: the profile alone.
+    for (const content of ["{}", JSON.stringify({ claudeAiOauth: {} }), JSON.stringify({ claudeAiOauth: 7 }), "{broken", "[]"]) {
+      await writeFile(credentials, content, "utf8");
+      assert.equal(identityKey(await readClaudeIdentity(profile, credentials)), staleKey);
+    }
+    await rm(credentials);
+    assert.equal(identityKey(await readClaudeIdentity(profile, credentials)), staleKey);
+    assert.equal(identityKey(await readClaudeIdentity(profile)), staleKey);
+    // Credentials without a profile stay unknown: an organization alone is not a person.
+    await writeClaudeLogin(login, path.join(root, "unused.json"), teamProfile, { account: "acct-personal", organization: "org-personal" });
+    await writeFile(profile, JSON.stringify({ oauthAccount: {} }), "utf8");
+    assert.deepEqual(await readClaudeIdentity(profile, credentials), {});
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("a main login read correctly at last shows the account taken for its repeat, announcing nothing", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "usageai-stale-main-"));
+  try {
+    const main = path.join(root, ".claude");
+    const mainProfile = path.join(root, ".claude.json");
+    const teamFolder = path.join(root, "profiles", "team");
+    const teamProfile = { email: "me@example.com", account: "acct-team", organization: "org-team", name: "Example Team" };
+    // The main folder signed back in to the personal account; its profile still names the team.
+    await writeClaudeLogin(main, mainProfile, teamProfile, { account: "acct-personal", organization: "org-personal" });
+    await writeClaudeLogin(teamFolder, path.join(teamFolder, ".claude.json"), teamProfile, { account: "acct-team", organization: "org-team" });
+    const teamKey = `claude@${accountIdForPath(teamFolder)}`;
+    // What an earlier version remembered: both folders the team's person, the main login first.
+    let saved: unknown = {
+      shown: [], ignored: [], lastScanAt: 1, standardMain: true,
+      identities: { claude: { key: "me@example.com|org-team", person: "me@example.com (Example Team)" }, [teamKey]: { key: "me@example.com|org-team", person: "me@example.com (Example Team)" } },
+    };
+    const changes: AccountIdentityChange[] = [];
+    const service = new AccountService({
+      home: () => root,
+      environment: () => ({}),
+      settings: () => [{ provider: "claude", path: teamFolder, label: "Team" }],
+      loadState: () => saved,
+      saveState: (state) => { saved = state; },
+      now: () => 10_000,
+      identityChanged: (change) => changes.push(change),
+    });
+
+    await service.scan();
+    assert.deepEqual(service.accounts.filter((account) => account.provider === "claude").map((account) => account.unitKey), ["claude", teamKey]);
+    assert.deepEqual(service.duplicates, []);
+    assert.equal(changes.length, 0);
+    assert.deepEqual((saved as AccountState).identities?.claude, { key: "|org-personal", person: "another account" });
+    assert.doesNotMatch(JSON.stringify(saved), /token-value|refresh-value/);
+
+    // The profile catches up at the next sign-in: still the same login, nothing announced.
+    await writeClaudeLogin(main, mainProfile, { email: "me@example.com", account: "acct-personal", organization: "org-personal", name: "Personal" }, { account: "acct-personal", organization: "org-personal" });
+    await service.reload();
+    assert.equal(changes.length, 0);
+    assert.equal((saved as AccountState).identities?.claude?.key, "me@example.com|org-personal");
+    assert.equal((saved as AccountState).identities?.claude?.since, undefined);
+    assert.deepEqual(service.duplicates, []);
+    service.dispose();
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
 });

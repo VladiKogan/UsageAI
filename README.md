@@ -5,9 +5,10 @@
 <h1 align="center">UsageAI</h1>
 
 <p align="center">
-  <b>Every AI coding limit you're burning through — in your tray or editor.</b><br />
+  <b>Every AI coding limit you're burning through — on every account you have — in your tray or editor.</b><br />
   Windows tray app · VS Code and Antigravity extension<br />
-  Codex · Claude Code · GitHub Copilot · Google Gemini
+  Codex · Claude Code · GitHub Copilot · Google Gemini<br />
+  Several Claude Code and Codex accounts, side by side
 </p>
 
 <p align="center">
@@ -19,6 +20,7 @@
 
 <p align="center">
   <a href="#-get-it"><b>Download</b></a> ·
+  <a href="#-all-your-accounts-side-by-side">Multiple accounts</a> ·
   <a href="#vs-code-and-antigravity-extension">Editor extension</a> ·
   <a href="#-what-youll-see">What you'll see</a> ·
   <a href="#-your-credentials-stay-yours">Privacy</a> ·
@@ -30,6 +32,9 @@
 You're mid-refactor and the model stops. Weekly limit. Nobody told you it was close.
 
 **UsageAI** is a tiny Windows tray app that keeps every AI coding limit you have in one glance — how much you've used, how fast you're burning it, and exactly when it resets. No dashboards to open, no logins to repeat, no surprises at 2 a.m.
+
+**And not just one account per tool:** a personal Claude Pro next to a work Team plan, or two ChatGPT
+logins for Codex, each on its own card. [More below.](#-all-your-accounts-side-by-side)
 
 <p align="center">
   <img src="usageai-preview.png?v=0.22.1" alt="UsageAI 0.22.1 compact tray popup" width="420" />
@@ -64,7 +69,27 @@ The pure TypeScript editor extension lives in [`extension/`](extension/README.md
 Activity Bar view that can stay pinned in the Primary or Secondary Sidebar, plus an always-available
 Status Bar summary. The Status Bar shows session and weekly percentages side by side; hover it for
 segmented meters, the last-updated time, and quick Open/Refresh actions. One VSIX targets both VS Code
-and Antigravity.
+and Antigravity. It shows several accounts too.
+
+## 👥 All your accounts, side by side
+
+A personal Claude Pro and a work Team seat, a second ChatGPT login for Codex: UsageAI shows **every
+Claude Code and Codex login at once**, each as its own card with its own limits, alerts, forecast
+and history, so "which account still has room?" is one glance.
+
+- **Found for you.** Each login lives in its own folder, the one `CLAUDE_CONFIG_DIR` /
+  `CODEX_HOME` points your CLI at. UsageAI spots folders in your user folder named like
+  `.claude-work` or `.codex2`, and asks before reading each one.
+- **Added in a click.** **Add account…** runs the official `claude auth login` or `codex login`
+  into a new folder, or adds a login folder you already have. UsageAI never sees your password.
+- **Arranged your way.** Drag any card anywhere, point the tray icon at any account, and give an
+  account a terminal command such as `claude-work` that starts the CLI with its folder.
+- **Kept straight.** The same person is never shown twice. If a folder is signed in to someone
+  another card already shows, that folder steps aside and you're told, and each person's history
+  stays with them.
+
+Your main login is always `%USERPROFILE%\.claude` or `.codex`. **Settings → Accounts** manages
+the rest: show, hide, rename, reorder, re-authenticate, alerts and terminal commands.
 
 ## 👀 What you'll see
 
@@ -130,29 +155,7 @@ The dashboard is a normal Windows window: move it, resize it, maximize it, or cl
 | **Google Gemini** | Signed in through Google's Antigravity VS Code extension, `agy` (recommended), the `gemini` CLI, or Antigravity IDE |
 
 One is enough to get going. Connect the rest whenever you like — each provider appears as soon as it connects.
-
-### Several accounts
-
-Got a personal Claude Pro and a team plan, or two ChatGPT logins? Claude Code and Codex can each
-show several accounts, side by side:
-
-- **Already have the logins?** UsageAI finds folders in your user folder whose name starts with
-  `.claude` or `.codex`, such as `.claude-work` or `.codex2` (the folders `CLAUDE_CONFIG_DIR` /
-  `CODEX_HOME` point your CLI at), at startup and once a day, and asks before showing or reading
-  each one. Anywhere else, use **Add account… → Use a login folder I already have**.
-- **New subscription?** **Add account… → Sign in to another account** runs the official
-  `claude auth login` or `codex login` into a new folder such as `%USERPROFILE%\.claude-work`, so
-  your terminal can use it too: `$env:CLAUDE_CONFIG_DIR='C:\Users\you\.claude-work'; claude`.
-- **Your main login is always the standard folder**, `%USERPROFILE%\.claude` or `.codex`, however
-  UsageAI was started. If it starts with `CLAUDE_CONFIG_DIR` or `CODEX_HOME` set, for example from a
-  terminal that uses another login, the folder the variable names shows up as one more account
-  instead of replacing the main one.
-- **Settings → Accounts** shows, hides, renames, reorders, re-authenticates and removes them, and
-  sets alerts per account. The tray keeps following your main login unless you pick another.
-- **A command per account.** **Terminal command…** writes a small command such as `claude-work`
-  that starts the CLI with that account's folder, so you never type the variable. A command you
-  wrote yourself, a `.cmd`, `.bat` or `.ps1` on your PATH that sets `CLAUDE_CONFIG_DIR` /
-  `CODEX_HOME`, is listed on its account too. UsageAI never changes those files.
+Claude Code and Codex can each show [several accounts](#-all-your-accounts-side-by-side) at once.
 
 Codex and Claude Code don't need a separate CLI install: if only their editor extension is installed in VS Code, VS Code Insiders, VSCodium, Cursor, Windsurf, or Antigravity, UsageAI uses the CLI that extension ships.
 
@@ -240,7 +243,7 @@ or "startup", and takes you straight to it:
   hottest, or list **All connected** in its tooltip)
 - **Providers** — which providers appear and in what order, and which model group the popup
   shows for a provider that reports several, such as Gemini
-- **Accounts** — every Claude Code and Codex login, as described above
+- **Accounts** — every Claude Code and Codex login (see [above](#-all-your-accounts-side-by-side))
 - **About** — the installed desktop-app version, with **What's new** and **Check for updates**,
   and links to **star UsageAI on GitHub** or **report a problem** (a new issue that starts with
   your UsageAI and Windows versions)
@@ -273,6 +276,7 @@ restart it automatically.
 - **"Google Gemini usage is unavailable"** — UsageAI tried Antigravity (the IDE or the editor extension's backend), the `agy` CLI, and the Gemini CLI, and the message says which of them returned nothing. Run `agy` to check that it is signed in, then hit **Refresh**.
 - **"Copilot is not signed in"** — sign in through a Copilot IDE extension or Copilot CLI, then hit **Refresh**.
 - **A provider says "stale"** — its latest check failed, so you're looking at its previous good reading. The dashboard shows when that reading succeeded, the provider's error, and when UsageAI will retry automatically. The retry runs independently as soon as its backoff or provider-supplied wait time expires; **Retry** beside it, or **Refresh** for every provider, checks immediately.
+- **An account says "Duplicate of …"** — two login folders hold the same person, so one is hidden. In **Settings…** ▸ **Accounts**, **Re-authenticate** the folder that switched and it shows again.
 - **The hotkey does nothing** — another app already owns Win+Alt+U. Turn it off in **Settings…** to release it.
 - **It didn't start with Windows** — open **Settings…** ▸ **General**. **Start with Windows** shows what Windows would actually do, so if it reads off with a warning underneath, Windows Startup Apps has switched UsageAI off or the entry belongs to another copy of it. Turn it on to repair it.
 - **No tray icon** — open the Windows tray overflow menu and pin UsageAI.

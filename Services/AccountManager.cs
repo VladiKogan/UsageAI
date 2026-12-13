@@ -44,6 +44,7 @@ internal sealed class AccountManager
 
     /// <summary>Each repeat's credential-file write time when it was last checked, so a tick reads only what changed.</summary>
     private readonly Dictionary<string, DateTime> _repeatStamps = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, string> _shownIdentities = new(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>When each repeat without a credential file last had its profile's write time read.</summary>
     private readonly Dictionary<string, DateTimeOffset> _repeatFallbackCheckedAt = new(StringComparer.OrdinalIgnoreCase);
@@ -915,7 +916,9 @@ internal sealed class AccountManager
         }
         else if (fresh.Hash != account.Identity)
         {
-            account.IdentitySinceUtc = account.Identity is null ? account.IdentitySinceUtc : DateTimeOffset.UtcNow;
+            account.IdentitySinceUtc = account.Identity is null || fresh.Corrects(account.Identity)
+                ? account.IdentitySinceUtc
+                : DateTimeOffset.UtcNow;
             account.Identity = fresh.Hash;
         }
 
@@ -959,6 +962,18 @@ internal sealed class AccountManager
                 _repeatStamps[account.UnitKey] = stamp;
                 due = true;
             }
+        }
+
+        // A reading can correct who a shown login is without announcing a switch
+        // (AccountIdentity.Corrects); the account it was taken to repeat is due again then too.
+        foreach (var account in _settings.Accounts.Where(account => account.DuplicateOf is null && account.Identity is not null))
+        {
+            if (_shownIdentities.TryGetValue(account.UnitKey, out var known) && known != account.Identity)
+            {
+                due = true;
+            }
+
+            _shownIdentities[account.UnitKey] = account.Identity!;
         }
 
         if (!due || !RecheckDuplicates())

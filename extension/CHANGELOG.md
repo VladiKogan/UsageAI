@@ -9,6 +9,11 @@
   account already showed, the extra account became the duplicate and the main card showed the
   other person's usage under its old name. The folder that switched is now the duplicate, and it
   shows again once it is signed back in.
+- **A Claude login is no longer hidden as a repeat because of an out-of-date profile.** Claude
+  Code does not always update the account named in `.claude.json` when a folder signs in to
+  another account, so a main login signed back in to a personal plan could still read as the team
+  account another folder shows. Who is signed in now comes from the account and organization the
+  login's own `.credentials.json` names; correcting the old reading is not announced as a switch.
 - **A switch of account is announced within a minute.** A warning names the folder, the new and
   previous person, and whether another account already shows them, with "Sign Back In…" (which
   opens that folder's own sign-in) and "Keep". Only the credential files' write times are checked

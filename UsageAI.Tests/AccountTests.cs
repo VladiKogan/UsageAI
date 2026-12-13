@@ -1722,6 +1722,148 @@ internal static class AccountTests
         return Task.CompletedTask;
     }
 
+    /// <summary>
+    /// Claude's profile can keep naming the account a folder was signed in to before, while the
+    /// credential file names the one it is signed in to now. The credential file decides who is
+    /// there, and the change from the stale reading earlier versions recorded is a correction: no
+    /// announcement, the history stays, and an account taken for a repeat of it shows again.
+    /// </summary>
+    public static async Task TestStaleClaudeProfileIsCorrectedAsync()
+    {
+        var root = NewDirectory("stale-profile");
+        try
+        {
+            var folder = Path.Combine(root, "login");
+            Directory.CreateDirectory(folder);
+            var profilePath = Path.Combine(folder, ".claude.json");
+            var credentialPath = Path.Combine(folder, ".credentials.json");
+            var staleHash = new AccountIdentity("me@example.com", "org-team", null).Hash;
+
+            // The profile and the credentials agree: the profile's reading, as before.
+            File.WriteAllText(profilePath, ClaudeProfile("me@example.com", "acct-team", "org-team", "Acme"));
+            File.WriteAllText(credentialPath, ClaudeCredentials("acct-team", "org-team"));
+            var agreed = AccountDiscovery.ReadIdentity("claude", folder)!;
+            Equal(staleHash, agreed.Hash);
+            Equal("Acme", agreed.OrganizationName);
+            Equal(null, agreed.StaleProfileHash);
+
+            // Signed in to another account, the profile left behind: the credentials' organisation,
+            // and neither the profile's email nor its organisation name.
+            File.WriteAllText(credentialPath, ClaudeCredentials("acct-personal", "org-personal"));
+            var corrected = AccountDiscovery.ReadIdentity("claude", folder)!;
+            Equal(null, corrected.Email);
+            Equal("org-personal", corrected.OrganizationId);
+            Equal(null, corrected.OrganizationName);
+            Equal(staleHash, corrected.StaleProfileHash);
+            True(corrected.Corrects(staleHash));
+            False(corrected.Corrects(corrected.Hash));
+            False(corrected.Corrects(null));
+            False(corrected.Corrects(new AccountIdentity("other@example.com", "org-9", null).Hash));
+
+            // The same account in another organisation keeps its email but not the other's name.
+            File.WriteAllText(credentialPath, ClaudeCredentials("acct-team", "org-personal"));
+            var sameAccount = AccountDiscovery.ReadIdentity("claude", folder)!;
+            Equal("me@example.com", sameAccount.Email);
+            Equal(null, sameAccount.OrganizationName);
+            True(sameAccount.Corrects(staleHash));
+            // Once the email is known again, the organisation-only reading is the same login.
+            True(sameAccount.Corrects(corrected.Hash));
+
+            // Credentials without the ids, unreadable, or missing: the profile alone, as before.
+            foreach (var credentials in new[] { "{}", """{"claudeAiOauth":{}}""", """{"claudeAiOauth":7}""", "{broken", "[]" })
+            {
+                File.WriteAllText(credentialPath, credentials);
+                Equal(staleHash, AccountDiscovery.ReadIdentity("claude", folder)!.Hash);
+            }
+
+            File.Delete(credentialPath);
+            Equal(staleHash, AccountDiscovery.ReadIdentity("claude", folder)!.Hash);
+            // Credentials without a profile stay unknown: an organisation alone is not a person.
+            File.WriteAllText(credentialPath, ClaudeCredentials("acct-personal", "org-personal"));
+            File.Delete(profilePath);
+            Equal(null, AccountDiscovery.ReadIdentity("claude", folder));
+
+            // A reading over the stale identity an earlier version saved corrects it silently and
+            // keeps the account's history where it is.
+            File.WriteAllText(profilePath, ClaudeProfile("me@example.com", "acct-team", "org-team", "Acme"));
+            var settings = new AppSettings { IsEphemeral = true };
+            var key = ProviderKey.Compose("claude", ProviderKey.AccountIdFor(folder));
+            settings.Accounts.Add(new ProviderAccount
+            {
+                ProviderId = "claude", Id = ProviderKey.AccountIdFor(folder), Source = AccountSource.Added, Path = folder, Order = 1,
+                Identity = staleHash, Email = "me@example.com", Organization = "Acme",
+            });
+            var primary = new AccountStub("claude", Path.Combine(root, ".claude")) { Used = 10 };
+            var login = new AccountStub(key, folder) { Used = 25 };
+            using var service = new UsageRefreshService(new IUsageClient[] { primary, login }, settings);
+            var changes = new List<AccountIdentityChangedEventArgs>();
+            service.AccountIdentityChanged += (_, eventArgs) => changes.Add(eventArgs);
+            await service.RefreshAsync(force: true, anyWindowVisible: false);
+            Equal(0, changes.Count);
+            Equal(corrected.Hash, settings.FindAccount(key)!.Identity);
+            Equal(null, settings.FindAccount(key)!.Email);
+            Equal(null, settings.FindAccount(key)!.IdentitySinceUtc);
+            True(service.History.Any(sample => sample.ProviderId == key && sample.UsedPercent == 25));
+
+            // Signed in again, the profile catches up: the email comes back, still nothing announced.
+            File.WriteAllText(profilePath, ClaudeProfile("me@example.com", "acct-personal", "org-personal", "Personal"));
+            File.WriteAllText(credentialPath, ClaudeCredentials("acct-personal", "org-personal") + " ");
+            await service.RefreshAsync(force: true, anyWindowVisible: false);
+            Equal(0, changes.Count);
+            Equal("me@example.com", settings.FindAccount(key)!.Email);
+            Equal("Personal", settings.FindAccount(key)!.Organization);
+            False(service.History.Any(sample => sample.ProviderId.Contains('#', StringComparison.Ordinal)));
+            // Directly too, outside a poll, which saves at once.
+            settings.FindAccount(key)!.Identity = staleHash;
+            False(service.RecordIdentity(key, corrected));
+            Equal(0, changes.Count);
+            Equal(corrected.Hash, settings.FindAccount(key)!.Identity);
+            NotNull(service.AllStatuses.Single(status => status.ProviderId == key).Snapshot);
+        }
+        finally
+        {
+            TryDelete(root);
+        }
+
+        // The main login's stale reading made another account look like its repeat; once the main
+        // login is read correctly, the next tick shows that account again.
+        var profile = NewDirectory("stale-main");
+        try
+        {
+            var mainFolder = Login(profile, ".claude", ".credentials.json");
+            var team = Login(profile, "team-login", ".credentials.json");
+            File.WriteAllText(Path.Combine(team, ".claude.json"), ClaudeProfile("me@example.com", "acct-team", "org-team", "Acme"));
+            File.WriteAllText(Path.Combine(profile, ".claude.json"), ClaudeProfile("me@example.com", "acct-team", "org-team", "Acme"));
+            var settings = new AppSettings { IsEphemeral = true };
+            var staleHash = new AccountIdentity("me@example.com", "org-team", null).Hash;
+            var main = settings.EnsureAccount("claude");
+            main.Label = "Personal";
+            main.Identity = staleHash;
+            var manager = new AccountManager(settings, profile, providerId => Path.Combine(profile, "." + providerId), account => new StubClient(account.UnitKey));
+            var teamAccount = new ProviderAccount
+            {
+                ProviderId = "claude", Id = ProviderKey.AccountIdFor(team), Source = AccountSource.Added, Path = team, Order = 1,
+                Label = "Team", Identity = staleHash, DuplicateOf = "Personal",
+            };
+            settings.Accounts.Add(teamAccount);
+            var teamKey = teamAccount.UnitKey;
+            False(manager.RecheckRepeatedLogins());
+            Equal("Personal", teamAccount.DuplicateOf);
+
+            File.WriteAllText(Path.Combine(mainFolder, ".credentials.json"), ClaudeCredentials("acct-personal", "org-personal"));
+            main.Identity = AccountDiscovery.ReadIdentity("claude", mainFolder, profile)!.Hash;
+            NotEqual(staleHash, main.Identity);
+            True(manager.RecheckRepeatedLogins());
+            Equal(null, teamAccount.DuplicateOf);
+            True(settings.IsUnitVisible(teamKey));
+            False(manager.RecheckRepeatedLogins());
+        }
+        finally
+        {
+            TryDelete(profile);
+        }
+    }
+
     public static async Task TestAccountListClicksWheelAndLiveStatusAsync()
     {
         var profile = NewDirectory("list");
@@ -2229,6 +2371,12 @@ internal static class AccountTests
 
     private static string ClaudeJson(string email, string organization, string organizationName) =>
         JsonSerializer.Serialize(new { oauthAccount = new { emailAddress = email, organizationUuid = organization, organizationName } });
+
+    private static string ClaudeProfile(string email, string account, string organization, string organizationName) =>
+        JsonSerializer.Serialize(new { oauthAccount = new { emailAddress = email, accountUuid = account, organizationUuid = organization, organizationName } });
+
+    private static string ClaudeCredentials(string account, string organization) =>
+        JsonSerializer.Serialize(new { claudeAiOauth = new { accessToken = "test-access", refreshToken = "test-refresh", accountUuid = account, organizationUuid = organization } });
 
     private static string CodexAuth(string email, string workspace, string accessToken = "a.b.c")
     {
