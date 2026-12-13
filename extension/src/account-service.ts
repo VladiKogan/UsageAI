@@ -6,6 +6,7 @@ import {
   accountLabel,
   accountProviderIds,
   claudeProfilePath,
+  correctsRememberedIdentity,
   credentialFileName,
   defaultAccountId,
   defaultLoginFolder,
@@ -17,6 +18,7 @@ import {
   providerTitle,
   readClaudeIdentity,
   readCodexIdentity,
+  rememberedIdentityKey,
   sanitizeAccountSettings,
   unitKey,
   type AccountEntry,
@@ -40,7 +42,7 @@ const rememberedUnitPattern = /^(claude|codex)(@[0-9a-f]{8})?$/;
 
 /** Who a login folder was last seen signed in to, and since when. */
 export interface RememberedIdentity {
-  /** `identityKey` of the person: email and organization id. */
+  /** `rememberedIdentityKey` of the person: email and organization id. */
   readonly key: string;
   /**
    * When the folder started holding this person (epoch ms). Left out when that is not known — the
@@ -592,7 +594,10 @@ export class AccountService {
     if (provider === "codex") {
       return readCodexIdentity(folder);
     }
-    return readClaudeIdentity(await claudeProfilePath(folder, this.dependencies.home(), (file) => this.fileSystem().isFile(file)));
+    return readClaudeIdentity(
+      await claudeProfilePath(folder, this.dependencies.home(), (file) => this.fileSystem().isFile(file)),
+      path.join(folder, credentialFileName("claude")),
+    );
   }
 
   private async readInputs(): Promise<void> {
@@ -699,7 +704,7 @@ export class AccountService {
     const known = this.knownLogins();
     let changed = before === undefined;
     for (const { unit, identity } of known) {
-      const key = identityKey(identity);
+      const key = rememberedIdentityKey(identity);
       if (!key) {
         continue;
       }
@@ -708,7 +713,8 @@ export class AccountService {
       let since: number | undefined;
       if (!previous) {
         since = before === undefined || !unit.includes("@") ? undefined : this.now();
-      } else if (previous.key === key) {
+      } else if (previous.key === key || correctsRememberedIdentity(identity, previous.key)) {
+        // The same login, or the same one read more accurately (a stale Claude profile): no switch.
         since = previous.since;
       } else {
         since = this.now();

@@ -26,12 +26,18 @@ const maxLabelCharacters = 64;
 /** `.claude.json` also holds Claude Code's project history, so it may be large; it is read rarely. */
 const maxClaudeProfileCharacters = 8_388_608;
 const maxCodexAuthCharacters = 262_144;
+const maxClaudeCredentialCharacters = 1_048_576;
 
 export interface AccountIdentity {
   readonly email?: string;
   /** Claude's organization UUID or Codex's ChatGPT account (workspace) id. */
   readonly organizationId?: string;
   readonly organizationName?: string;
+  /**
+   * When Claude's profile named another account than the login's own credential file, the
+   * `identityKey` the profile alone gave: what earlier versions remembered for this same login.
+   */
+  readonly staleKey?: string;
 }
 
 /** One entry of the `usageai.accounts` setting, after shape validation. */
@@ -461,22 +467,91 @@ function cleanIdentityValue(value: string | undefined, maxLength: number): strin
   return cleaned && cleaned.length <= maxLength ? cleaned : undefined;
 }
 
-/** Who a Claude folder is signed in as, from its `.claude.json`. Local files only. */
-export async function readClaudeIdentity(profilePath: string): Promise<AccountIdentity> {
+/**
+ * Who a Claude folder is signed in as, from its `.claude.json` checked against the account its
+ * `.credentials.json` names. Local files only. The CLI does not always refresh the profile's
+ * `oauthAccount` when a folder signs in to another account, while the credential file is written by
+ * that sign-in, so the credentials' organization wins and the profile's email and organization name
+ * count only while it names that same account and organization. Mirrors `AccountDiscovery.ClaudeIdentity`.
+ */
+export async function readClaudeIdentity(profilePath: string, credentialPath?: string): Promise<AccountIdentity> {
+  let profile: AccountIdentity & { readonly accountId?: string };
   try {
     const root = JSON.parse(await readBoundedText(profilePath, maxClaudeProfileCharacters)) as unknown;
     const account = getObject(root, "oauthAccount");
     const email = cleanIdentityValue(getString(account, "emailAddress"), 320);
+    const accountId = cleanIdentityValue(getString(account, "accountUuid"), 128);
     const organizationId = cleanIdentityValue(getString(account, "organizationUuid"), 128);
     const organizationName = cleanIdentityValue(getString(account, "organizationName"), 128);
-    return {
+    profile = {
       ...(email ? { email } : {}),
+      ...(accountId ? { accountId } : {}),
       ...(organizationId ? { organizationId } : {}),
       ...(organizationName ? { organizationName } : {}),
     };
   } catch {
     return {};
   }
+  const { accountId: profileAccountId, ...fromProfile } = profile;
+  // Without a profile reading the folder stays unknown: an organization alone would make two
+  // people in one team look like the same login.
+  if (!fromProfile.email && !fromProfile.organizationId) {
+    return {};
+  }
+  const credentials = credentialPath ? await readClaudeCredentialAccount(credentialPath) : {};
+  if (!credentials.accountId && !credentials.organizationId) {
+    return fromProfile;
+  }
+  const same = (left: string | undefined, right: string | undefined): boolean => left?.toLowerCase() === right?.toLowerCase();
+  const sameAccount = !profileAccountId || !credentials.accountId || same(profileAccountId, credentials.accountId);
+  const sameOrganization = !credentials.organizationId || same(fromProfile.organizationId, credentials.organizationId);
+  if (sameAccount && sameOrganization) {
+    return fromProfile;
+  }
+  const email = sameAccount ? fromProfile.email : undefined;
+  const organizationId = credentials.organizationId ?? fromProfile.organizationId;
+  const organizationName = sameOrganization ? fromProfile.organizationName : undefined;
+  const staleKey = identityKey(fromProfile);
+  return {
+    ...(email ? { email } : {}),
+    ...(organizationId ? { organizationId } : {}),
+    ...(organizationName ? { organizationName } : {}),
+    ...(staleKey ? { staleKey } : {}),
+  };
+}
+
+/**
+ * The account and organization Claude's credential file was signed in to. Only these two ids are
+ * taken; the tokens beside them are never kept. Nothing when the file is missing or unreadable.
+ */
+async function readClaudeCredentialAccount(credentialPath: string): Promise<{ readonly accountId?: string; readonly organizationId?: string }> {
+  try {
+    const oauth = getObject(JSON.parse(await readBoundedText(credentialPath, maxClaudeCredentialCharacters)) as unknown, "claudeAiOauth");
+    const accountId = cleanIdentityValue(getString(oauth, "accountUuid"), 128);
+    const organizationId = cleanIdentityValue(getString(oauth, "organizationUuid"), 128);
+    return { ...(accountId ? { accountId } : {}), ...(organizationId ? { organizationId } : {}) };
+  } catch {
+    return {};
+  }
+}
+
+/**
+ * What a folder's person is remembered by: `identityKey`, or for a login whose stale profile hid
+ * its email, its organization alone, so the profile catching up later is no switch.
+ */
+export function rememberedIdentityKey(identity: AccountIdentity): string | undefined {
+  return identityKey(identity) ?? (identity.staleKey && identity.organizationId ? `|${identity.organizationId.toLowerCase()}` : undefined);
+}
+
+/**
+ * Whether `remembered` is this same login read less accurately rather than another person: the
+ * stale profile's key, or this organization before its email was known. Mirrors `AccountIdentity.Corrects`.
+ */
+export function correctsRememberedIdentity(identity: AccountIdentity, remembered: string | undefined): boolean {
+  const key = rememberedIdentityKey(identity);
+  return remembered !== undefined && key !== undefined && remembered !== key &&
+    (remembered === identity.staleKey ||
+      (identity.email !== undefined && identity.organizationId !== undefined && remembered === `|${identity.organizationId.toLowerCase()}`));
 }
 
 /**

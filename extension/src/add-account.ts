@@ -357,7 +357,7 @@ export async function useExistingFolder(
   const shown = dependencies.accounts().filter((account) => account.provider === provider);
   const sameFolder = shown.find((account) => account.id === id || accountIdForPath(account.path) === id);
   const identity = provider === "claude"
-    ? await readClaudeIdentity(path.join(folder, ".claude.json"))
+    ? await readClaudeIdentity(path.join(folder, ".claude.json"), path.join(folder, credentialFileName("claude")))
     : await readCodexIdentity(folder);
   const key = identityKey(identity);
   const samePerson = key ? shown.find((account) => identityKey(account.identity) === key) : undefined;

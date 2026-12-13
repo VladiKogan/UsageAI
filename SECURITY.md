@@ -47,8 +47,10 @@ If a provider secret may have been exposed, revoke or rotate it with that provid
   holds the same person as an account already shown is a duplicate and is not read; when it stops
   being one it waits for the same answer, and a folder still waiting never makes another a
   duplicate. `--diagnose` reads a folder that is waiting, or was answered with **Ignore**, only
-  when `--account` names it. Who is signed in is read from local files only (`.claude.json`'s `oauthAccount`, the email
-  in Codex's `id_token`) and kept as a hash plus the email, for labels. When a Claude login cannot
+  when `--account` names it. Who is signed in is read from local files only (`.claude.json`'s `oauthAccount`, checked
+  against the `accountUuid` and `organizationUuid` in `.credentials.json` — only those two ids are
+  taken from that file, never its tokens — and the email in Codex's `id_token`) and kept as a hash
+  plus the email, for labels. When a Claude login cannot
   be read, `.claude.json` is checked for a `primaryApiKey` only to say the login was switched to
   API billing; whether one exists is all that is used, and the key is never kept, sent or shown.
 - "Sign in to another account" starts the provider's official login, `claude auth login --claudeai`

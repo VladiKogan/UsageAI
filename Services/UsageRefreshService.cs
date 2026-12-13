@@ -592,6 +592,23 @@ internal sealed class UsageRefreshService : IDisposable
         }
 
         account ??= _settings.EnsureAccount(unitKey);
+        if (identity.Corrects(account.Identity))
+        {
+            // The same login read more accurately (Claude's profile had named another account than
+            // its credentials): the records stay where they are and nothing is announced.
+            account.Identity = hash;
+            account.Email = identity.Email;
+            account.Organization = identity.OrganizationName;
+            _accountsChanged = true;
+            if (!fromReading)
+            {
+                _settings.Save();
+                _accountsChanged = false;
+            }
+
+            return false;
+        }
+
         var previousHash = account.Identity;
         var previous = previousHash is null ? null : AccountManager.DescribePerson(account.Email, account.Organization, "another account");
         account.Identity = hash;

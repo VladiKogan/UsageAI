@@ -10,16 +10,32 @@ namespace UsageAI.Services;
 internal sealed record AccountIdentity(string? Email, string? OrganizationId, string? OrganizationName)
 {
     /// <summary>A hash of email and organisation, so the identity can be compared without storing either.</summary>
-    public string Hash
-    {
-        get
-        {
-            var source = $"{Email?.Trim().ToLowerInvariant()}|{OrganizationId?.Trim().ToLowerInvariant()}";
-            return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(source)), 0, 8).ToLowerInvariant();
-        }
-    }
+    public string Hash => HashOf(Email, OrganizationId);
 
     public bool IsKnown => !string.IsNullOrWhiteSpace(Email) || !string.IsNullOrWhiteSpace(OrganizationId);
+
+    /// <summary>
+    /// When Claude's profile named another account than the login's own credential file, the hash
+    /// the profile alone gave: what earlier versions recorded for this same login.
+    /// </summary>
+    public string? StaleProfileHash { get; init; }
+
+    /// <summary>
+    /// Whether <paramref name="savedHash"/> is this same login read less accurately rather than
+    /// another person: the stale profile's reading, or this organisation before its email was known.
+    /// Such a change is a correction, never a switch of account.
+    /// </summary>
+    public bool Corrects(string? savedHash) =>
+        savedHash is not null && savedHash != Hash &&
+        (savedHash == StaleProfileHash ||
+         (!string.IsNullOrWhiteSpace(Email) && !string.IsNullOrWhiteSpace(OrganizationId) &&
+          savedHash == HashOf(null, OrganizationId)));
+
+    private static string HashOf(string? email, string? organizationId)
+    {
+        var source = $"{email?.Trim().ToLowerInvariant()}|{organizationId?.Trim().ToLowerInvariant()}";
+        return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(source)), 0, 8).ToLowerInvariant();
+    }
 }
 
 /// <summary>A login folder the scan found in the user's profile.</summary>
@@ -322,14 +338,15 @@ internal static class AccountDiscovery
 
     /// <summary>
     /// Who is signed in to a login folder, from local files only: Claude's <c>.claude.json</c>
-    /// <c>oauthAccount</c>, or the email and workspace in Codex's <c>id_token</c>. Null when unknown.
+    /// <c>oauthAccount</c> checked against the account its <c>.credentials.json</c> names, or the
+    /// email and workspace in Codex's <c>id_token</c>. Null when unknown.
     /// </summary>
     public static AccountIdentity? ReadIdentity(string providerId, string folder, string? userProfile = null)
     {
         try
         {
             return providerId.Equals(ClaudeProviderId, StringComparison.OrdinalIgnoreCase)
-                ? ReadClaudeIdentity(ClaudeIdentityFile(folder, userProfile))
+                ? ReadClaudeIdentity(ClaudeIdentityFile(folder, userProfile), Path.Combine(folder, CredentialFileName(ClaudeProviderId)))
                 : ReadCodexIdentity(Path.Combine(folder, "auth.json"));
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException or JsonException or ArgumentException)
@@ -390,10 +407,59 @@ internal static class AccountDiscovery
         }
     }
 
-    private static readonly Dictionary<string, (DateTime WrittenAt, long Length, AccountIdentity? Identity)> IdentityCache =
+    private static readonly Dictionary<string, (DateTime WrittenAt, long Length, ClaudeProfileAccount? Account)> IdentityCache =
         new(StringComparer.OrdinalIgnoreCase);
 
-    private static AccountIdentity? ReadClaudeIdentity(string path)
+    /// <summary>What a Claude profile's <c>oauthAccount</c> says.</summary>
+    private sealed record ClaudeProfileAccount(string? Email, string? AccountId, string? OrganizationId, string? OrganizationName);
+
+    private static AccountIdentity? ReadClaudeIdentity(string profilePath, string credentialPath)
+    {
+        var profile = ReadClaudeProfileAccount(profilePath);
+        var (accountId, organizationId) = ReadClaudeCredentialAccount(credentialPath);
+        return ClaudeIdentity(profile, accountId, organizationId);
+    }
+
+    /// <summary>
+    /// The CLI rewrites <c>.claude.json</c> constantly but does not always refresh its
+    /// <c>oauthAccount</c> when the folder signs in to another account, while the credential file is
+    /// written by that sign-in. So the credential file's organisation wins, and the profile's email
+    /// and organisation name count only while it names that same account and organisation.
+    /// </summary>
+    private static AccountIdentity? ClaudeIdentity(ClaudeProfileAccount? profile, string? accountId, string? organizationId)
+    {
+        // Without a profile reading the folder stays unknown, as before: an organisation alone
+        // would make two people in one team look like the same login.
+        if (profile is null || new AccountIdentity(profile.Email, profile.OrganizationId, profile.OrganizationName) is not { IsKnown: true } fromProfile)
+        {
+            return null;
+        }
+
+        if (organizationId is null && accountId is null)
+        {
+            return fromProfile;
+        }
+
+        var sameAccount = profile.AccountId is null || accountId is null ||
+                          profile.AccountId.Equals(accountId, StringComparison.OrdinalIgnoreCase);
+        var sameOrganization = organizationId is null ||
+                               (profile.OrganizationId?.Equals(organizationId, StringComparison.OrdinalIgnoreCase) ?? false);
+        if (sameAccount && sameOrganization)
+        {
+            return fromProfile;
+        }
+
+        var identity = new AccountIdentity(
+            sameAccount ? profile.Email : null,
+            organizationId ?? profile.OrganizationId,
+            sameOrganization ? profile.OrganizationName : null)
+        {
+            StaleProfileHash = fromProfile.Hash,
+        };
+        return identity.IsKnown ? identity : null;
+    }
+
+    private static ClaudeProfileAccount? ReadClaudeProfileAccount(string path)
     {
         var info = new FileInfo(path);
         if (!info.Exists)
@@ -409,31 +475,60 @@ internal static class AccountDiscovery
                 cached.WrittenAt == info.LastWriteTimeUtc &&
                 cached.Length == info.Length)
             {
-                return cached.Identity;
+                return cached.Account;
             }
         }
 
         using var document = JsonDocument.Parse(
             SecureLocalFile.ReadAllText(path, MaxIdentityFileCharacters),
             new JsonDocumentOptions { MaxDepth = 256 });
-        AccountIdentity? identity = null;
+        ClaudeProfileAccount? profile = null;
         if (document.RootElement.ValueKind == JsonValueKind.Object &&
             document.RootElement.TryGetProperty("oauthAccount", out var account) &&
             account.ValueKind == JsonValueKind.Object)
         {
-            identity = new AccountIdentity(
+            profile = new ClaudeProfileAccount(
                 Bounded(GetString(account, "emailAddress"), 320),
+                Bounded(GetString(account, "accountUuid"), 128),
                 Bounded(GetString(account, "organizationUuid"), 128),
                 Bounded(GetString(account, "organizationName"), 128));
         }
 
-        identity = identity is { IsKnown: true } ? identity : null;
         lock (IdentityCache)
         {
-            IdentityCache[path] = (info.LastWriteTimeUtc, info.Length, identity);
+            IdentityCache[path] = (info.LastWriteTimeUtc, info.Length, profile);
         }
 
-        return identity;
+        return profile;
+    }
+
+    /// <summary>
+    /// The account and organisation Claude's credential file was signed in to. Only these two ids are
+    /// taken; the tokens beside them are never kept. Nothing when the file is missing or unreadable.
+    /// </summary>
+    private static (string? AccountId, string? OrganizationId) ReadClaudeCredentialAccount(string path)
+    {
+        try
+        {
+            if (!File.Exists(path))
+            {
+                return (null, null);
+            }
+
+            using var document = JsonDocument.Parse(SecureLocalFile.ReadAllText(path), new JsonDocumentOptions { MaxDepth = 16 });
+            if (document.RootElement.ValueKind != JsonValueKind.Object ||
+                !document.RootElement.TryGetProperty("claudeAiOauth", out var oauth) ||
+                oauth.ValueKind != JsonValueKind.Object)
+            {
+                return (null, null);
+            }
+
+            return (Bounded(GetString(oauth, "accountUuid"), 128), Bounded(GetString(oauth, "organizationUuid"), 128));
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException or JsonException or ArgumentException)
+        {
+            return (null, null);
+        }
     }
 
     private static AccountIdentity? ReadCodexIdentity(string path)
