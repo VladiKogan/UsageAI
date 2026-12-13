@@ -1,6 +1,12 @@
 # Changelog
 
-## Unreleased
+## 0.1.29
+
+### Changed
+
+- **The extension page leads with multiple accounts.** Several Claude Code and Codex accounts,
+  each on its own card and, if you like, its own Status Bar reading, are now described near the
+  top of the README instead of below the settings.
 
 ### Fixed
 
