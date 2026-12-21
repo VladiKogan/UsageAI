@@ -88,6 +88,82 @@ internal static class DrawingHelpers
     }
 
     /// <summary>
+    /// Draws the even-pace marker over a meter: an upright line at <paramref name="percent"/> that
+    /// stands past the bar on both sides, with a gap in the background's colour so it reads over
+    /// the fill and the track alike.
+    /// </summary>
+    public static void DrawMeterMarker(
+        Graphics graphics,
+        Rectangle bar,
+        float percent,
+        int lineWidth,
+        int overhang,
+        Color line,
+        Color background)
+    {
+        if (bar.Width <= lineWidth || bar.Height <= 0)
+        {
+            return;
+        }
+
+        var left = bar.Left + (int)Math.Round((bar.Width - lineWidth) * Math.Clamp(percent, 0F, 100F) / 100F);
+        var gap = Math.Max(1, lineWidth / 2);
+        // Whole pixels: antialiasing would blur a line this thin.
+        var previousMode = graphics.SmoothingMode;
+        graphics.SmoothingMode = SmoothingMode.None;
+        using (var gapBrush = new SolidBrush(background))
+        {
+            graphics.FillRectangle(gapBrush, left - gap, bar.Top, lineWidth + 2 * gap, bar.Height);
+        }
+
+        using (var lineBrush = new SolidBrush(line))
+        {
+            graphics.FillRectangle(lineBrush, left, bar.Top - overhang, lineWidth, bar.Height + 2 * overhang);
+        }
+
+        graphics.SmoothingMode = previousMode;
+    }
+
+    /// <summary>The even-pace marker on a ring gauge: a line across the stroke at <paramref name="percent"/>.</summary>
+    public static void DrawRingMarker(
+        Graphics graphics,
+        RectangleF circle,
+        float strokeWidth,
+        float percent,
+        float lineWidth,
+        float overhang,
+        Color line,
+        Color background)
+    {
+        if (circle.Width <= strokeWidth || circle.Height <= strokeWidth)
+        {
+            return;
+        }
+
+        var angle = (Math.Clamp(percent, 0F, 100F) / 100D * 2D - 0.5D) * Math.PI;
+        var center = new PointF(circle.Left + circle.Width / 2F, circle.Top + circle.Height / 2F);
+        PointF At(float radius) => new(
+            center.X + (float)(Math.Cos(angle) * radius),
+            center.Y + (float)(Math.Sin(angle) * radius));
+
+        var outer = circle.Width / 2F;
+        var inner = outer - strokeWidth;
+        var previousMode = graphics.SmoothingMode;
+        graphics.SmoothingMode = SmoothingMode.AntiAlias;
+        using (var gapPen = new Pen(background, lineWidth * 2F))
+        {
+            graphics.DrawLine(gapPen, At(inner - 0.5F), At(outer + 0.5F));
+        }
+
+        using (var linePen = new Pen(line, lineWidth))
+        {
+            graphics.DrawLine(linePen, At(inner - overhang), At(outer + overhang));
+        }
+
+        graphics.SmoothingMode = previousMode;
+    }
+
+    /// <summary>
     /// Draws a ring gauge: a full track and an arc from twelve o'clock clockwise for
     /// <paramref name="percent"/>. A tiny value keeps a visible cap, and a zero draws no arc at
     /// all, so an unused limit never looks like it has started.

@@ -471,6 +471,81 @@ internal static class RedesignTests
             graphics.Clear(Color.White);
             DrawingHelpers.DrawRing(graphics, new RectangleF(0, 0, 8, 8), 10, 50, fill, track);
             Equal(Color.White.ToArgb(), bitmap.GetPixel(4, 4).ToArgb());
+
+            // The even-pace marker stands across the bar, or the ring's stroke, at its percentage.
+            var marker = Color.FromArgb(0, 128, 0);
+            graphics.Clear(Color.White);
+            DrawingHelpers.DrawMeterMarker(graphics, new Rectangle(0, 40, 100, 6), 50, 2, 4, marker, Color.Black);
+            Equal(marker.ToArgb(), bitmap.GetPixel(49, 37).ToArgb());
+            Equal(marker.ToArgb(), bitmap.GetPixel(49, 43).ToArgb());
+            Equal(Color.Black.ToArgb(), bitmap.GetPixel(48, 43).ToArgb());
+            Equal(Color.White.ToArgb(), bitmap.GetPixel(47, 43).ToArgb());
+            graphics.Clear(Color.White);
+            DrawingHelpers.DrawMeterMarker(graphics, new Rectangle(0, 40, 100, 6), 100, 2, 4, marker, Color.Black);
+            Equal(marker.ToArgb(), bitmap.GetPixel(99, 43).ToArgb());
+            graphics.Clear(Color.White);
+            DrawingHelpers.DrawRingMarker(graphics, new RectangleF(0, 0, 100, 100), 10, 25, 4, 0, marker, Color.Black);
+            Equal(marker.ToArgb(), bitmap.GetPixel(95, 50).ToArgb());
+            Equal(Color.White.ToArgb(), bitmap.GetPixel(5, 50).ToArgb());
+            graphics.Clear(Color.White);
+            DrawingHelpers.DrawMeterMarker(graphics, new Rectangle(0, 40, 1, 6), 50, 2, 4, marker, Color.Black);
+            DrawingHelpers.DrawRingMarker(graphics, new RectangleF(0, 0, 8, 8), 10, 25, 4, 0, marker, Color.Black);
+            Equal(Color.White.ToArgb(), bitmap.GetPixel(0, 43).ToArgb());
+            Equal(Color.White.ToArgb(), bitmap.GetPixel(7, 4).ToArgb());
+        }
+
+        // Tiles and the table draw it only when asked to, and never on a stale reading.
+        var now = DateTimeOffset.Now;
+        var halfway = new UsageMetric("5-hour", UsageMetricKind.Session, 10, now.AddMinutes(150), 300);
+        var fresh = Status("codex", "Codex", halfway);
+        var stale = fresh with { Error = "Temporarily unavailable" };
+        string TilePixels(ProviderStatus status, bool shows)
+        {
+            using var tile = new ProviderTile(status, dpiOverride: 96) { Width = 180, ShowsEvenPace = shows };
+            return Pixels(tile);
+        }
+
+        string TablePixels(ProviderStatus status, bool shows)
+        {
+            using var table = new UsageLedger(new[] { status }, MetricDisplayMode.All, QuotaDisplay.Used, Array.Empty<UsageSample>(), 96) { Width = 500, ShowsEvenPace = shows };
+            return Pixels(table);
+        }
+
+        static string Pixels(Control control)
+        {
+            using var bitmap = new Bitmap(control.Width, control.Height);
+            control.DrawToBitmap(bitmap, new Rectangle(Point.Empty, control.Size));
+            using var stream = new MemoryStream();
+            bitmap.Save(stream, System.Drawing.Imaging.ImageFormat.Bmp);
+            return Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(stream.ToArray()));
+        }
+
+        True(TilePixels(fresh, true) != TilePixels(fresh, false));
+        Equal(TilePixels(stale, false), TilePixels(stale, true));
+        True(TablePixels(fresh, true) != TablePixels(fresh, false));
+        Equal(TablePixels(stale, false), TablePixels(stale, true));
+
+        // The setting is on by default, saves as it is changed, and reaches both views, also in
+        // the open dashboard, whose table is updated in place.
+        var lineSettings = new AppSettings { IsEphemeral = true };
+        True(lineSettings.EvenPaceLineEnabled);
+        using (var popup = new UsagePopupForm(lineSettings, 96))
+        using (var dialog = Settings(lineSettings, null))
+        {
+            var box = Field<CheckBox>(dialog, "_evenPaceLine");
+            True(box.Checked);
+            void Update() => popup.SetStates(new[] { fresh }, false, now, Array.Empty<UsageSample>());
+            Update();
+            True(Descendants(popup).OfType<ProviderTile>().Single().ShowsEvenPace);
+            box.Checked = false;
+            False(lineSettings.EvenPaceLineEnabled);
+            Update();
+            False(Descendants(popup).OfType<ProviderTile>().Single().ShowsEvenPace);
+            popup.SetMode(DashboardMode.Full);
+            False(Descendants(popup).OfType<UsageLedger>().Single().ShowsEvenPace);
+            box.Checked = true;
+            Update();
+            True(Descendants(popup).OfType<UsageLedger>().Single().ShowsEvenPace);
         }
 
         foreach (var glyph in new[] { IconGlyph.Refresh, IconGlyph.Settings })

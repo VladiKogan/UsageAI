@@ -166,6 +166,22 @@ internal sealed class GitHubCopilotUsageClient : IUsageClient
             GetString(root, "login"));
     }
 
+    /// <summary>A reset before this year is a placeholder and not a date.</summary>
+    private const int EarliestResetYear = 2000;
+
+    /// <summary>
+    /// The length of the window that ends at <paramref name="resetAt"/>. GitHub reports only the
+    /// reset, and the allowance refills once a calendar month, so the window began a month before
+    /// it. Counted in UTC, where GitHub resets: a local date can fall in the month before.
+    /// Null for a placeholder such as the zero date 0001-01-01, which has no month before it: an
+    /// unusable reset must not cost the reading its quota.
+    /// </summary>
+    internal static long? MonthlyWindowMinutes(DateTimeOffset resetAt)
+    {
+        var end = resetAt.ToUniversalTime();
+        return end.Year < EarliestResetYear ? null : (long)(end - end.AddMonths(-1)).TotalMinutes;
+    }
+
     private static void AddQuotaWindow(
         List<(int Order, UsageMetric Window)> windows,
         JsonElement snapshots,
@@ -218,7 +234,7 @@ internal sealed class GitHubCopilotUsageClient : IUsageClient
             UsageMetricKind.Monthly,
             usedPercent,
             resetAt,
-            null,
+            resetAt is { } reset ? MonthlyWindowMinutes(reset) : null,
             remainingText,
             usageText,
             unlimited)));

@@ -819,6 +819,7 @@ internal sealed class UsagePopupForm : Form
                 _content.Controls.Count == 1 &&
                 _content.Controls[0] is UsageLedger existing)
             {
+                existing.ShowsEvenPace = _settings.EvenPaceLineEnabled;
                 existing.SetData(_states, _settings.MetricDisplayMode, _settings.QuotaDisplay, forecastHistory);
             }
             else
@@ -865,6 +866,7 @@ internal sealed class UsagePopupForm : Form
             {
                 Margin = Padding.Empty,
                 Motion = _motion,
+                ShowsEvenPace = _settings.EvenPaceLineEnabled,
             };
             ledger.ActionInvoked += OnCardActionInvoked;
             ledger.ReorderRequested += (_, eventArgs) => ReorderRequested?.Invoke(this, eventArgs);
@@ -936,6 +938,7 @@ internal sealed class UsagePopupForm : Form
                 _tileToolTip)
             {
                 Motion = _motion,
+                ShowsEvenPace = _settings.EvenPaceLineEnabled,
             };
             tile.ActionInvoked += OnCardActionInvoked;
             tile.Dragged += OnTileDragged;

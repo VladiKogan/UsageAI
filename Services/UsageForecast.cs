@@ -86,6 +86,15 @@ internal static class UsageForecast
     }
 
     /// <summary>
+    /// Where the even-pace marker stands on a meter: the share of the window that has passed, which
+    /// is what an even use of the limit would have used by now. Unlike <see cref="Pace"/> it is a
+    /// position and not a verdict, so it also shows at the start of a window and on a full limit.
+    /// Null for an unmetered limit, or without a reset time and window length.
+    /// </summary>
+    public static float? EvenPacePercent(UsageMetric metric, DateTimeOffset now) =>
+        metric.HasQuota && ElapsedFraction(metric, now) is { } fraction ? (float)(fraction * 100) : null;
+
+    /// <summary>
     /// A projection from the window's own average: use so far divided by the time the window has
     /// run. It needs no history, so it works from the first reading, but only once
     /// <see cref="MinimumElapsedFraction"/> of the window has passed and while something is used

@@ -220,6 +220,7 @@ function addQuotaWindow(
   const resetsAt = resetSeconds && resetSeconds > 0
     ? new Date(resetSeconds * 1000).toISOString()
     : fallbackReset;
+  const durationMinutes = resetsAt ? monthlyWindowMinutes(resetsAt) : undefined;
   const name = propertyName === "premium_interactions"
     ? (getBoolean(quota, "token_based_billing") ? "AI credits" : "Premium requests")
     : propertyName === "chat" ? "Chat" : propertyName === "completions" ? "Completions" : propertyName;
@@ -235,11 +236,28 @@ function addQuotaWindow(
       kind: "monthly",
       usedPercent,
       ...(resetsAt ? { resetsAt } : {}),
+      ...(durationMinutes !== undefined ? { durationMinutes } : {}),
       remainingText: unlimited ? "UNLIMITED" : `${Math.round(remainingPercent)}% LEFT`,
       usageText,
       isUnlimited: unlimited,
     },
   });
+}
+
+/**
+ * The length of the window that ends at `resetsAt`. GitHub reports only the reset, and the allowance
+ * refills once a calendar month, so the window began a month before it, or on that month's last day
+ * when it is shorter. Undefined for a placeholder date such as 0001-01-01. Mirrors the desktop `GitHubCopilotUsageClient.MonthlyWindowMinutes`.
+ */
+export function monthlyWindowMinutes(resetsAt: string): number | undefined {
+  const end = new Date(resetsAt);
+  if (end.getUTCFullYear() < 2000) {
+    return undefined;
+  }
+  const start = new Date(end);
+  const lastDayBefore = new Date(Date.UTC(end.getUTCFullYear(), end.getUTCMonth(), 0)).getUTCDate();
+  start.setUTCMonth(end.getUTCMonth() - 1, Math.min(end.getUTCDate(), lastDayBefore));
+  return Math.floor((end.getTime() - start.getTime()) / 60_000);
 }
 
 function credentialFileCandidates(): string[] {

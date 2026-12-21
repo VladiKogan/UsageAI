@@ -90,6 +90,7 @@ class FakeDomElement {
   public id = "";
   public max = 0;
   public dataset: Record<string, string> = {};
+  public style: Record<string, string> = {};
   public readonly children: FakeDomElement[] = [];
   private readonly listeners = new Map<string, Array<() => void>>();
 
@@ -534,7 +535,7 @@ test("dashboard wires visibility, safe messages, state posting, and CSP", async 
   const runtimeProviders = runtimeElements.get("providers");
   assert.equal(runtimeProviders?.children[0]?.children[1]?.children[0]?.children.length, 4);
 
-  const renderCard = (quotaDisplay: unknown, expanded: boolean, state: ProviderState = filterState) => {
+  const renderCard = (quotaDisplay: unknown, expanded: boolean, state: ProviderState = filterState, showEvenPaceLine?: boolean) => {
     stateMessage?.({
       data: {
         type: "states",
@@ -543,19 +544,22 @@ test("dashboard wires visibility, safe messages, state posting, and CSP", async 
         criticalPercent: 90,
         metricDisplayMode: "all",
         quotaDisplay,
+        showEvenPaceLine,
         expandedProviders: expanded ? ["codex"] : [],
       },
     });
     const card = runtimeElements.get("providers")?.children[0];
     const [, providerColumn, headline] = card?.children[0]?.children ?? [];
     const metric = card?.children[1]?.children[0]?.children[1];
-    const [metricHead, rail, foot] = metric?.children ?? [];
+    const [metricHead, meter, foot] = metric?.children ?? [];
+    const [rail, marker] = meter?.children ?? [];
     return {
       headline: headline?.children.map((child) => child.textContent),
       summary: providerColumn?.children[2]?.textContent,
       level: card?.dataset.level,
       metricValue: metricHead?.children[1]?.textContent,
       rail: rail?.value as unknown,
+      marker: marker?.style.left,
       foot: foot?.children[0]?.textContent,
     };
   };
@@ -576,6 +580,23 @@ test("dashboard wires visibility, safe messages, state posting, and CSP", async 
   assert.equal(remainingCard.foot, "20% used");
   assert.equal(renderCard("remaining", false).summary, "Session higher · 20% left · Reset not reported");
   assert.deepEqual(renderCard("unexpected", true).headline, ["80%"]);
+  // The even-pace marker flips with the meter, and is left off without a window or on a stale card.
+  assert.equal(usedCard.marker, undefined);
+  const quarterIn: ProviderState = {
+    ...filterState,
+    snapshot: {
+      ...filterSnapshot,
+      metrics: filterSnapshot.metrics.map((metric) => ({
+        ...metric,
+        resetsAt: new Date(Date.now() + 225 * 60_000).toISOString(),
+        durationMinutes: 300,
+      })),
+    },
+  };
+  assert.equal(Math.round(Number.parseFloat(renderCard("used", true, quarterIn).marker ?? "")), 25);
+  assert.equal(Math.round(Number.parseFloat(renderCard("remaining", true, quarterIn).marker ?? "")), 75);
+  assert.equal(renderCard("used", true, { ...quarterIn, stale: true }).marker, undefined);
+  assert.equal(renderCard("used", true, quarterIn, false).marker, undefined);
   const unmetered: ProviderState = {
     ...filterState,
     snapshot: { ...filterSnapshot, metrics: [{ name: "Balance", kind: "balance", usedPercent: null }] },
@@ -591,6 +612,7 @@ test("dashboard wires visibility, safe messages, state posting, and CSP", async 
     criticalPercent: 90,
     metricDisplayMode: "important",
     quotaDisplay: "used",
+    showEvenPaceLine: true,
     expandedProviders: ["codex"],
   });
 
@@ -774,6 +796,10 @@ test("activation helpers sanitize configuration and activation registers its sur
     configurationValues.set("quotaDisplay", "inverted");
     configurationListener?.({ affectsConfiguration: (section) => section === "usageai" });
     assert.equal((posted.at(-1) as { quotaDisplay?: string }).quotaDisplay, "used");
+    assert.equal((posted.at(-1) as { showEvenPaceLine?: boolean }).showEvenPaceLine, true);
+    configurationValues.set("showEvenPaceLine", false);
+    configurationListener?.({ affectsConfiguration: (section) => section === "usageai" });
+    assert.equal((posted.at(-1) as { showEvenPaceLine?: boolean }).showEvenPaceLine, false);
     await dashboardMessage?.({ type: "setProviderExpanded", providerId: "claude", expanded: false });
     await dashboardMessage?.({ type: "setMetricDisplayMode", mode: "important" });
     // A dragged card is saved only for two shown cards; anything else is ignored.

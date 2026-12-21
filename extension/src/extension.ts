@@ -189,6 +189,7 @@ export function activate(context: vscode.ExtensionContext): void {
       ),
       metricDisplayMode: () => configuration().get<unknown>("metricDisplayMode", "all"),
       quotaDisplay: () => configuration().get<unknown>("quotaDisplay", "used"),
+      showEvenPaceLine: () => configuration().get<unknown>("showEvenPaceLine", true),
       setMetricDisplayMode: (mode) => configuration().update(
         "metricDisplayMode",
         mode,

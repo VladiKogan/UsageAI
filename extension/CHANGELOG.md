@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **Dashboard bars show where even use would put you.** A small upright line marks how much of the
+  5-hour, weekly or monthly window has passed: a meter filled past the line is ahead of an even
+  pace, one short of it has room to spare. It moves on with every refresh, and flips with the
+  meter when quota is shown as remaining. Copilot's month is counted back from its reset date, so
+  its limits now also show their pace. Stale readings have no line. Turn it off with **Show Even
+  Pace Line**.
+
 ## 0.1.29
 
 ### Changed

@@ -61,7 +61,7 @@ const states = [
   state("copilot", "GitHub Copilot", {
     plan: "Pro", fetchedAt, providerId: "copilot", providerName: "GitHub Copilot", accountName: "octocat",
     metrics: [
-      { name: "AI credits", kind: "monthly", usedPercent: 64, resetsAt: at(18 * 24 + 4), usageText: "540 of 1,500 left" },
+      { name: "AI credits", kind: "monthly", usedPercent: 64, resetsAt: at(18 * 24 + 4), durationMinutes: 43_200, usageText: "540 of 1,500 left" },
       { name: "Chat", kind: "monthly", usedPercent: 0, resetsAt: at(18 * 24 + 4), remainingText: "UNLIMITED", usageText: "No monthly limit", isUnlimited: true },
       { name: "Completions", kind: "monthly", usedPercent: 0, resetsAt: at(18 * 24 + 4), remainingText: "UNLIMITED", usageText: "No monthly limit", isUnlimited: true },
     ],

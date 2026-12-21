@@ -107,7 +107,7 @@ Gemini 60% | 30%
 
 **Every window each provider reports — not just one number.** Codex 5-hour, weekly, model-specific limits such as Spark, credits and reset credits. Claude 5-hour, weekly, each model's own weekly limit (Opus, Sonnet), extra usage and saved limit resets. Copilot AI credits or premium requests, chat and completions. Gemini model groups (Gemini Models, Claude and GPT models) or Cloud Code API quotas.
 
-**"At this pace, out by 15:20."** A burn-rate forecast for every limit, so you find out you're running hot *before* the wall, not after it.
+**"At this pace, out by 15:20."** A burn-rate forecast for every limit, so you find out you're running hot *before* the wall, not after it. A small line on every 5-hour, weekly and monthly meter marks where even use would be by now, so one look says whether you're ahead of it.
 
 **A heads-up before it matters.** Tray notifications when a limit crosses the threshold you picked — and again when it resets and you're free to go.
 
@@ -237,6 +237,7 @@ or "startup", and takes you straight to it:
 - **Alerts** — alert thresholds, whether resets get announced, and provider incidents
 - **Appearance** — theme; whether meters, headlines, the tray icon, and alert wording show quota
   **used** (the default) or **remaining** — colors and alert thresholds always follow usage;
+  whether meters show the even-pace line;
   where the warning and critical colors kick in; which metrics the full dashboard shows (all
   reported metrics, metered limits only, or the most important Session, Rolling, and Monthly
   limit); and which provider drives the tray icon (or let it follow whichever is running

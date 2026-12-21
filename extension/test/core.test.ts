@@ -10,6 +10,7 @@ import {
   normalizeStatusBarProviders,
   normalizeMetricDisplayMode,
   normalizeQuotaDisplay,
+  evenPacePercent,
   paceText,
   primaryMetric,
   segmentedUsageBar,
@@ -486,4 +487,14 @@ test("pace compares a window's use with the time it has run, and survives being 
   // The dashboard webview gets this function through toString(), so it must need nothing outside itself.
   const inlined = new Function(`return (${paceText.toString()});`)() as typeof paceText;
   assert.equal(inlined(weekly(70), now), "20% over pace");
+
+  // The marker is a position, so it shows from the start of a window and on a full limit too.
+  assert.equal(evenPacePercent(weekly(30), now), 50);
+  assert.equal(evenPacePercent(weekly(100), now), 50);
+  assert.equal(Math.round(evenPacePercent(weekly(1, 6.9), now) ?? -1), 1);
+  assert.equal(evenPacePercent(weekly(30), now + 4 * 86_400_000), undefined);
+  assert.equal(evenPacePercent(weekly(null), now), undefined);
+  assert.equal(evenPacePercent({ usedPercent: 30, resetsAt: "not a date", durationMinutes: 300 }, now), undefined);
+  const inlinedMarker = new Function(`return (${evenPacePercent.toString()});`)() as typeof evenPacePercent;
+  assert.equal(inlinedMarker(weekly(30), now), 50);
 });

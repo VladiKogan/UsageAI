@@ -1,6 +1,7 @@
 using System.Drawing.Drawing2D;
 using System.Drawing.Text;
 using UsageAI.Models;
+using UsageAI.Services;
 
 namespace UsageAI.UI;
 
@@ -122,6 +123,10 @@ internal sealed class ProviderTile : Control
     /// <summary>Eases the rings toward new values; null draws them where they belong at once.</summary>
     [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
     internal MotionTracker? Motion { get; init; }
+
+    /// <summary>Marks on each ring where an even use of its window would be by now.</summary>
+    [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
+    internal bool ShowsEvenPace { get; init; }
 
     /// <summary>
     /// What hovering or focusing the ⓘ (or "!") indicator explains. A provider's own status-page
@@ -504,6 +509,19 @@ internal sealed class ProviderTile : Control
             _quotaDisplay == QuotaDisplay.Remaining ? 100 - shownUsed : shownUsed,
             Motion?.Color(this, key, fill, area) ?? fill,
             track);
+        // A stale reading's window may have moved on, so it gets no marker, as in the dashboard.
+        if (ShowsEvenPace && !dim && UsageForecast.EvenPacePercent(metric, DateTimeOffset.Now) is { } evenPace)
+        {
+            DrawingHelpers.DrawRingMarker(
+                graphics,
+                circle,
+                scale.Exact(RingStroke),
+                _quotaDisplay == QuotaDisplay.Remaining ? 100 - evenPace : evenPace,
+                scale.Exact(2),
+                scale.Exact(2),
+                Theme.Text,
+                Theme.Surface);
+        }
 
         var figure = $"{(Theme.IsHighContrast ? Theme.UsageCue(used).Trim() : string.Empty)}{displayed}%";
         var figureHeight = _fonts.Figure.Height;

@@ -115,6 +115,9 @@ internal sealed class AppSettings
     /// <summary>Whether meters and headlines show quota used or quota remaining.</summary>
     public QuotaDisplay QuotaDisplay { get; set; } = QuotaDisplay.Used;
 
+    /// <summary>Whether bars and rings mark where an even use of their window would be by now.</summary>
+    public bool EvenPaceLineEnabled { get; set; } = true;
+
     public bool HistoryEnabled { get; set; } = true;
 
     public bool ForecastEnabled { get; set; } = true;

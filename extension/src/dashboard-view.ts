@@ -2,6 +2,7 @@ import * as vscode from "vscode";
 import { isKnownUnitKey, providerKindOf } from "./accounts";
 import {
   displayedPercent,
+  evenPacePercent,
   formatResetCountdown,
   hasQuota,
   normalizeMetricDisplayMode,
@@ -71,6 +72,8 @@ export interface DashboardViewOptions {
   readonly metricDisplayMode?: () => unknown;
   readonly setMetricDisplayMode?: (mode: MetricDisplayMode) => void | PromiseLike<void>;
   readonly quotaDisplay?: () => unknown;
+  /** Whether bars mark where even use would be; anything but false shows the line. */
+  readonly showEvenPaceLine?: () => unknown;
   /** A card was dropped before or after another; both are shown unit keys. */
   readonly moveCard?: (moved: string, target: string, after: boolean) => void | PromiseLike<void>;
   /** The footer's star, report and review links, for the editor the dashboard runs in. */
@@ -202,6 +205,7 @@ export class UsageDashboardViewProvider implements vscode.WebviewViewProvider, v
       criticalPercent: this.criticalPercent(),
       metricDisplayMode: this.metricDisplayMode,
       quotaDisplay: this.quotaDisplay,
+      showEvenPaceLine: this.options.showEvenPaceLine?.() !== false,
       expandedProviders: this.expandEverything
         ? [...new Set([...this.expandedProviders, ...states.map((state) => state.id)])]
         : [...this.expandedProviders],
@@ -361,6 +365,8 @@ function dashboardHtml(reviewStore: string): string {
     .metric-foot { margin-top: 4px; font-size: 10px; }
     .state-meta { margin: 0 10px 9px 12px; color: var(--vscode-descriptionForeground); font-size: 10px; }
     .rail { appearance: none; display: block; width: 100%; height: 5px; overflow: hidden; border: 0; border-radius: 999px; background: transparent; }
+    .meter { position: relative; }
+    .even-pace { position: absolute; top: -3px; bottom: -3px; width: 2px; transform: translateX(-50%); border-radius: 1px; background: var(--vscode-foreground); box-shadow: 0 0 0 1px var(--vscode-editorWidget-background); }
     .rail::-webkit-progress-bar { border-radius: inherit; background: color-mix(in srgb, var(--vscode-progressBar-background) 26%, transparent); }
     .rail::-webkit-progress-value { border-radius: inherit; background: var(--vscode-progressBar-background); }
     .metric[data-level="warning"] .rail::-webkit-progress-value { background: var(--vscode-editorWarning-foreground); }
@@ -420,13 +426,17 @@ function dashboardHtml(reviewStore: string): string {
     const collapsedDashboardMetric = ${collapsedDashboardMetric.toString()};
     const displayed = ${displayedPercent.toString()};
     const pace = ${paceText.toString()};
-    const renderMetric = (metric, warning, critical, quota) => {
+    const evenPace = ${evenPacePercent.toString()};
+    const renderMetric = (metric, warning, critical, quota, showEven) => {
       if (!hasQuota(metric)) { const row = el('div', 'balance'); row.append(el('span', '', metric.name), el('strong', '', metric.remainingText || (metric.isUnlimited ? 'UNLIMITED' : metric.usageText || 'Not reported'))); return row; }
       const metricLevel = level(metric.usedPercent, warning, critical); const root = el('section', 'metric'); root.dataset.level = metricLevel;
       const remaining = quota === 'remaining'; const used = displayed(metric.usedPercent, 'used'); const left = displayed(metric.usedPercent, 'remaining');
       const head = el('div', 'metric-head'); head.append(el('span', 'metric-name', metric.name), el('span', 'metric-value', remaining ? left + '% left' : used + '% used'));
       const rail = el('progress', 'rail'); rail.setAttribute('aria-label', metric.name + (remaining ? ' remaining' : ' usage')); rail.max = 100; rail.value = remaining ? left : used;
-      const foot = el('div', 'metric-foot'); foot.append(el('span', '', metric.usageText || (remaining ? used + '% used' : left + '% left')), el('span', '', [countdown(metric.resetsAt), pace(metric)].filter(Boolean).join(' · '))); root.append(head, rail, foot); return root;
+      // The marker stands where an even use of the window would be by now. A stale reading's window may have moved on.
+      const meter = el('div', 'meter'); meter.append(rail); const even = showEven ? evenPace(metric) : undefined;
+      if (even !== undefined) { const marker = el('span', 'even-pace'); marker.style.left = (remaining ? 100 - even : even) + '%'; marker.setAttribute('aria-hidden', 'true'); meter.title = Math.round(even) + '% of this window has passed. The line marks where even use would be.'; meter.append(marker); }
+      const foot = el('div', 'metric-foot'); foot.append(el('span', '', metric.usageText || (remaining ? used + '% used' : left + '% left')), el('span', '', [countdown(metric.resetsAt), pace(metric)].filter(Boolean).join(' · '))); root.append(head, meter, foot); return root;
     };
     const render = (payload) => {
       if (dragging) { deferred = payload; return; }
@@ -466,7 +476,7 @@ function dashboardHtml(reviewStore: string): string {
         const body = el('div', 'card-body'); body.id = contentId; body.hidden = !expanded; body.addEventListener('pointerdown', () => { card.draggable = false; });
         if (state.snapshot) {
           newest = Math.max(newest, new Date(state.snapshot.fetchedAt).getTime()); const metrics = el('div', 'metrics'); const visibleMetrics = selectedMetrics(state.snapshot.metrics, mode);
-          if (!visibleMetrics.length) metrics.append(el('div', 'filtered-empty', 'No metered limits reported')); else for (const metric of visibleMetrics) metrics.append(renderMetric(metric, warning, critical, quota)); body.append(metrics);
+          if (!visibleMetrics.length) metrics.append(el('div', 'filtered-empty', 'No metered limits reported')); else for (const metric of visibleMetrics) metrics.append(renderMetric(metric, warning, critical, quota, payload.showEvenPaceLine !== false && !state.stale)); body.append(metrics);
           if (state.stale) { const details = []; const fetchedAt = localTime(state.snapshot.fetchedAt); const checkedAt = localTime(state.lastAttemptedAt); const retryAt = localTime(state.nextRefreshAt); if (fetchedAt) details.push('Last good ' + fetchedAt); if (checkedAt) details.push('Checked ' + checkedAt); if (retryAt) details.push('Retry at ' + retryAt); if (details.length) body.append(el('div', 'state-meta', details.join(' · '))); }
         }
         if (state.error) { const error = el('div', 'error'); error.append(el('div', '', state.error)); const actions = el('div', 'actions'); actions.append(button('Copy sign-in', 'copySignIn', state.id), button('Refresh', 'refresh', state.id)); error.append(actions); body.append(error); }
