@@ -4,6 +4,18 @@ All notable changes to UsageAI are documented here.
 
 The project follows [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- **The dashboard's bars and the popup's rings show where even use would put you.** A small
+  upright line marks how much of the 5-hour, weekly or monthly window has passed: a meter filled
+  past the line is ahead of an even pace, one short of it has room to spare. It moves with the
+  clock between readings, and flips with the meter when quota is shown as remaining. Copilot's
+  month is counted back from its reset date, so its limits now also show their pace. Stale
+  readings have no line. Hide the line with **Show even-pace line** in Settings, on the Appearance
+  page.
+
 ## [0.22.2] - 2026-12-13
 
 ### Fixed

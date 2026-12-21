@@ -13,7 +13,7 @@ logins for Codex, each on its own card. See [Multiple accounts](#multiple-accoun
   <img src="media/dashboard-preview.png" alt="UsageAI dashboard in Visual Studio Code: Codex at 92% in red, Claude Code at 78% in amber, a collapsed GitHub Copilot card with its one-line summary, and Google Gemini's two model groups" width="400" />
 </p>
 
-Open UsageAI from the Activity Bar to see each provider's usage, remaining allowance, and reset time in one place. You can also move the view to the Secondary Sidebar or Panel to match your editor layout.
+Open UsageAI from the Activity Bar to see each provider's usage, remaining allowance, and reset time in one place. A small line on each 5-hour, weekly and monthly bar marks where even use of that window would be by now. You can also move the view to the Secondary Sidebar or Panel to match your editor layout.
 
 <p align="center">
   <img src="media/status-bar-preview.png" alt="UsageAI readings for Codex, Claude, Copilot, and Gemini in the Visual Studio Code Status Bar, with the Claude hover showing its 5-hour and weekly meters" width="520" />
@@ -130,6 +130,7 @@ Open **UsageAI: Open Settings** to personalize the extension. The settings are i
 - **Quota Display** chooses whether meters and percentages show the quota **used** (the default)
   or the quota **remaining**, in both the dashboard and the Status Bar. Warning and critical colors
   keep their meaning either way.
+- **Show Even Pace Line** shows or hides the line that marks even use on dashboard bars.
 - **Warning Percent** and **Critical Percent** control when usage meters change color. Both are
   always measured as quota used, so the default 72% warning is the same as 28% remaining.
 - **Metric Display Mode** chooses all dashboard metrics, every metered percentage limit, or the

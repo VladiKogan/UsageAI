@@ -74,6 +74,7 @@ internal static class SettingsSearch
             ["Delete recorded history"] = new[] { "clear", "erase", "remove", "privacy" },
             ["Record usage history on this machine"] = new[] { "privacy", "data", "store" },
             ["Show burn-rate forecast"] = new[] { "prediction", "estimate", "run out" },
+            ["Show even-pace line"] = new[] { "marker", "tick", "even use", "bar", "meter", "rings" },
             ["Dashboard rows"] = new[] { "metered", "important", "metrics", "table" },
             ["Find logins in my user folder automatically"] = new[] { "scan", "discover", "detect" },
             ["Support the project"] = new[] { "star", "github", "feedback", "bug", "issue", "help" },

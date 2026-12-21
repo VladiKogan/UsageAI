@@ -345,6 +345,13 @@
             "order": 10,
             "description": "Show quota used or quota remaining, in the dashboard meters and the Status Bar. Warning and critical levels keep their meaning either way."
           },
+          "usageai.showEvenPaceLine": {
+            "type": "boolean",
+            "default": true,
+            "scope": "application",
+            "order": 15,
+            "description": "Mark on each dashboard bar where even use of that limit would be by now."
+          },
           "usageai.metricDisplayMode": {
             "type": "string",
             "enum": [

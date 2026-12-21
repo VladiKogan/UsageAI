@@ -68,6 +68,10 @@ internal sealed class UsageLedger : Control
         ApplyRows(states);
     }
 
+    /// <summary>Marks on each bar where an even use of its window would be by now.</summary>
+    [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
+    internal bool ShowsEvenPace { get; set; }
+
     /// <summary>
     /// Replaces the table's contents in place. Providers publish one at a time, so the dashboard
     /// updates several times per refresh; rebuilding the control each time dropped keyboard focus
@@ -857,6 +861,20 @@ internal sealed class UsageLedger : Control
             _quotaDisplay == QuotaDisplay.Remaining ? 100 - shownUsed : shownUsed,
             Motion?.Color(this, key, fill, area) ?? fill,
             Theme.Track);
+        // Read from the clock on every paint, so the marker moves between readings too. A stale
+        // reading's window may have moved on, so it gets none.
+        if (ShowsEvenPace && !dim && UsageForecast.EvenPacePercent(metric, DateTimeOffset.Now) is { } evenPace)
+        {
+            DrawingHelpers.DrawMeterMarker(
+                graphics,
+                bar,
+                _quotaDisplay == QuotaDisplay.Remaining ? 100 - evenPace : evenPace,
+                Math.Max(1, scale[2]),
+                scale[4],
+                Theme.Text,
+                Theme.Night);
+        }
+
         if (detailWidth > 0)
         {
             Cell(

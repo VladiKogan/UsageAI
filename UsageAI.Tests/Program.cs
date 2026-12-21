@@ -818,6 +818,27 @@ internal static class Program
         Equal("76% USED", snapshot.Metrics[0].DisplayUsed);
         Equal("24% LEFT", snapshot.Metrics[0].DisplayRemaining);
         Equal("72 of 300 left", snapshot.Metrics[0].DisplaySecondary);
+        // Only the reset is reported; the window is the calendar month before it, whatever its
+        // length and whatever date the reset falls on in local time.
+        Equal(31L * 1_440, snapshot.Metrics[0].DurationMinutes);
+        static long? Days(string reset) =>
+            GitHubCopilotUsageClient.MonthlyWindowMinutes(DateTimeOffset.Parse(reset, CultureInfo.InvariantCulture)) / 1_440;
+        Equal(28L, Days("2026-03-01T00:00:00Z"));
+        Equal(28L, Days("2026-02-28T16:00:00-08:00"));
+        Equal(30L, Days("2026-07-01T00:00:00Z"));
+        Equal(31L, Days("2026-01-01T00:00:00Z"));
+        Equal(31L, Days("2026-03-31T00:00:00Z"));
+        // A placeholder reset leaves the window unknown, and the quota beside it is still read.
+        using var placeholder = JsonDocument.Parse(
+            """
+            {
+              "quota_reset_date_utc": "0001-01-01T00:00:00Z",
+              "quota_snapshots": { "premium_interactions": { "entitlement": 300, "remaining": 72 } }
+            }
+            """);
+        var unusableReset = GitHubCopilotUsageClient.ParseSnapshot(placeholder.RootElement).Metrics.Single();
+        Equal(76, unusableReset.UsedPercent);
+        Null(unusableReset.DurationMinutes);
         True(snapshot.Metrics[1].IsUnlimited);
         False(snapshot.Metrics[1].HasQuota);
         Equal(76, snapshot.HighestUsedPercent);
@@ -1870,6 +1891,15 @@ internal static class Program
         Null(UsageForecast.Pace(none, Weekly(1, daysLeft: 6.9), now));
         Null(UsageForecast.Pace(none, Weekly(100), now));
         Null(UsageForecast.Pace(UsageForecast.Disabled, Weekly(30), now));
+
+        // The marker is a position, so it shows from the start of a window and on a full limit too.
+        Equal(50F, UsageForecast.EvenPacePercent(Weekly(30), now)!.Value);
+        Equal(50F, UsageForecast.EvenPacePercent(Weekly(100), now)!.Value);
+        Equal(75F, UsageForecast.EvenPacePercent(Weekly(30), now.AddDays(1.75))!.Value);
+        True(UsageForecast.EvenPacePercent(Weekly(1, daysLeft: 6.9), now) is > 1 and < 2);
+        Null(UsageForecast.EvenPacePercent(Weekly(30), now.AddDays(4)));
+        Null(UsageForecast.EvenPacePercent(new UsageMetric("Weekly", UsageMetricKind.Rolling, 30, now.AddDays(3)), now));
+        Null(UsageForecast.EvenPacePercent(new UsageMetric("Credits", UsageMetricKind.Balance, null, now.AddDays(3), 10_080), now));
 
         // The window's own average projects a run-out without any history: 70% in half a week
         // runs out after about 1.5 more days, before the reset.

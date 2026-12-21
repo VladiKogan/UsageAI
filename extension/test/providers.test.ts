@@ -10,7 +10,7 @@ import {
   refreshExpiredClaudeCredentials,
 } from "../src/providers/claude";
 import { parseCodexSnapshot } from "../src/providers/codex";
-import { parseCopilotSnapshot, resolveCopilotPlan } from "../src/providers/copilot";
+import { monthlyWindowMinutes, parseCopilotSnapshot, resolveCopilotPlan } from "../src/providers/copilot";
 import {
   agyExecutableCandidates,
   mergeQuotaSummary,
@@ -173,6 +173,19 @@ test("Copilot retains metered and unlimited quotas", () => {
   assert.equal(snapshot.metrics[0]?.name, "AI credits");
   assert.equal(snapshot.metrics[0]?.usedPercent, 76);
   assert.equal(snapshot.metrics[1]?.isUnlimited, true);
+  // Only the reset is reported; the window is the calendar month before it, whatever its length.
+  assert.equal(snapshot.metrics[0]?.durationMinutes, 31 * 1_440);
+  assert.equal(monthlyWindowMinutes("2026-03-01T00:00:00Z"), 28 * 1_440);
+  assert.equal(monthlyWindowMinutes("2026-07-01T00:00:00Z"), 30 * 1_440);
+  assert.equal(monthlyWindowMinutes("2026-01-01T00:00:00Z"), 31 * 1_440);
+  assert.equal(monthlyWindowMinutes("2026-03-31T00:00:00Z"), 31 * 1_440);
+  // A placeholder reset leaves the window unknown, and the quota beside it is still read.
+  const placeholder = parseCopilotSnapshot({
+    quota_reset_date_utc: "0001-01-01T00:00:00Z",
+    quota_snapshots: { premium_interactions: { entitlement: 300, remaining: 72 } },
+  }).metrics[0];
+  assert.equal(placeholder?.usedPercent, 76);
+  assert.equal(placeholder?.durationMinutes, undefined);
 });
 
 test("Copilot names an individual plan from its SKU", () => {

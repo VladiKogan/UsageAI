@@ -101,6 +101,7 @@ internal sealed partial class SettingsForm : Form
     private readonly ComboBox _trayProvider;
     private readonly CheckBox _historyEnabled;
     private readonly CheckBox _forecastEnabled;
+    private readonly CheckBox _evenPaceLine;
     private readonly CheckBox _hotkeyEnabled;
     private readonly CheckBox _startWithWindows;
     private readonly Label _startupHint;
@@ -266,6 +267,7 @@ internal sealed partial class SettingsForm : Form
         _criticalPercent = CreateNumeric(2, 100);
         _historyEnabled = CreateCheckBox("Record usage history on this machine");
         _forecastEnabled = CreateCheckBox("Show burn-rate forecast");
+        _evenPaceLine = CreateCheckBox("Show even-pace line");
         _hotkeyEnabled = CreateCheckBox("Global hotkey (Win+Alt+U)");
         _startWithWindows = CreateCheckBox("Start with Windows");
         _startupHint = new Label
@@ -388,6 +390,8 @@ internal sealed partial class SettingsForm : Form
         AddRow("Show quota as", _quotaDisplay);
         AddSpan(_quotaPreview);
         AddSpan(CreateHint("Remaining shows what is left on meters, headlines, the tray icon and alerts. Colors and alert thresholds still follow usage."));
+        AddSpan(_evenPaceLine);
+        AddSpan(CreateHint("A small line on the popup's rings and the dashboard's bars marks where even use of the limit would be by now."));
         AddSection("Colors");
         AddRow("Warning color from (% used)", _warningPercent);
         AddRow("Critical color from (% used)", _criticalPercent);
@@ -552,6 +556,7 @@ internal sealed partial class SettingsForm : Form
             UpdateThresholdPreview();
             _historyEnabled.Checked = _settings.HistoryEnabled;
             _forecastEnabled.Checked = _settings.ForecastEnabled;
+            _evenPaceLine.Checked = _settings.EvenPaceLineEnabled;
             _hotkeyEnabled.Checked = _settings.GlobalHotkeyEnabled;
             LoadStartupState();
             LoadAccountValues();
@@ -654,6 +659,7 @@ internal sealed partial class SettingsForm : Form
             SettingsChanges.Display);
         WireToggle(_historyEnabled, on => _settings.HistoryEnabled = on, SettingsChanges.Display);
         WireToggle(_forecastEnabled, on => _settings.ForecastEnabled = on, SettingsChanges.Display);
+        WireToggle(_evenPaceLine, on => _settings.EvenPaceLineEnabled = on, SettingsChanges.Display);
         WireToggle(_hotkeyEnabled, on => _settings.GlobalHotkeyEnabled = on, SettingsChanges.Hotkey);
         _startWithWindows.CheckedChanged += (_, _) =>
         {

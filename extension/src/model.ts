@@ -325,6 +325,24 @@ export function paceText(
   return reserve > 3 ? `${reserve}% under pace` : reserve < -3 ? `${-reserve}% over pace` : "On pace";
 }
 
+/**
+ * Where the even-pace marker stands on a meter: the share of the window that has passed, 0-100,
+ * which is what an even use of the limit would have used by now. Undefined for an unmetered limit,
+ * or without a reset time and window length. Mirrors the desktop `UsageForecast.EvenPacePercent`.
+ * It is inlined into the webview with `toString()`, so it must stay self-contained.
+ */
+export function evenPacePercent(
+  metric: { readonly usedPercent: number | null; readonly resetsAt?: string; readonly durationMinutes?: number; readonly isUnlimited?: boolean },
+  now = Date.now(),
+): number | undefined {
+  if (metric.usedPercent === null || metric.isUnlimited || !metric.resetsAt || !metric.durationMinutes || metric.durationMinutes <= 0) {
+    return undefined;
+  }
+  const duration = metric.durationMinutes * 60_000;
+  const elapsed = duration - (Date.parse(metric.resetsAt) - now);
+  return elapsed > 0 && elapsed <= duration ? elapsed / duration * 100 : undefined;
+}
+
 export function formatResetCountdown(iso: string | undefined, now = Date.now()): string {
   if (!iso) {
     return "Reset not reported";
