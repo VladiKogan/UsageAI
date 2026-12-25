@@ -38,11 +38,63 @@ internal sealed class GitHubCopilotUsageClient : IUsageClient
         _tokenProvider = tokenProvider ?? FindTokensAsync;
     }
 
+    /// <summary>
+    /// The Copilot CLI's own login, <c>copilot login</c>; null when the CLI is not installed. An npm
+    /// install is started through Node, as the other CLIs are, rather than through its batch file.
+    /// </summary>
+    internal static ProcessStartInfo? CreateLoginStartInfo()
+    {
+        var directories = (Environment.GetEnvironmentVariable("PATH") ?? string.Empty)
+            .Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries)
+            .Select(directory => directory.Trim().Trim('"'))
+            .Append(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "npm"))
+            .Where(Path.IsPathFullyQualified);
+        foreach (var directory in directories)
+        {
+            var executable = Path.GetFullPath(Path.Combine(directory, "copilot.exe"));
+            var script = Path.GetFullPath(Path.Combine(directory, "node_modules", "@github", "copilot", "npm-loader.js"));
+            if (File.Exists(executable))
+            {
+                return LoginStartInfo(executable, "login");
+            }
+
+            if (File.Exists(Path.Combine(directory, "copilot.cmd")) && File.Exists(script))
+            {
+                var localNode = Path.GetFullPath(Path.Combine(directory, "node.exe"));
+                var node = File.Exists(localNode) ? localNode : ProcessSecurity.FindAbsoluteExecutableOnPath("node.exe");
+                if (node is not null)
+                {
+                    return LoginStartInfo(node, script, "login");
+                }
+            }
+        }
+
+        return null;
+    }
+
+    private static ProcessStartInfo LoginStartInfo(string executable, params string[] arguments)
+    {
+        var startInfo = new ProcessStartInfo(executable, arguments)
+        {
+            UseShellExecute = false,
+            WorkingDirectory = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+        };
+        // The CLI takes a GitHub Enterprise Cloud host from these two, in this order.
+        ProcessSecurity.ApplyMinimalEnvironment(
+            startInfo,
+            "COPILOT_GH_HOST",
+            "GH_HOST",
+            "NODE_EXTRA_CA_CERTS",
+            "SSL_CERT_DIR",
+            "SSL_CERT_FILE");
+        return startInfo;
+    }
+
     public string Id => "copilot";
 
     public string DisplayName => "GitHub Copilot";
 
-    public string SignInCommand => "copilot";
+    public string SignInCommand => "copilot login";
 
     public Uri AccountUrl { get; } = new("https://github.com/settings/copilot/features");
 

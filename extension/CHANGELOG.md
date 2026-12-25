@@ -1,5 +1,32 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- **Sign Back In… goes straight to the sign-in.** For Claude Code the terminal used to open a
+  session where you still had to type `/login`; it now runs `claude auth login`, with the previous
+  person's email filled in on the login page.
+- **The dashboard's Sign in button opens a terminal.** It replaces **Copy sign-in** and runs
+  `claude auth login`, `codex login`, `copilot login` or `agy login`, for an extra account in its
+  own folder, then refreshes when the terminal closes. The terminal starts in your home folder, never in the open
+  project, and stays open after a failed sign-in so you can read why. An `agy` older than 1.5.28 has
+  no login command, so it opens and asks for the sign-in itself; close it when you are done. Without
+  the CLI, in a folder you have not trusted, or when UsageAI runs on this computer in a remote
+  window, the whole command is copied instead. An account whose folder was moved or deleted is not
+  signed in; you are told so instead.
+- **Copilot works with the Copilot CLI's own login.** The extension now reads the login that
+  `copilot login` saves in Windows Credential Manager, or on Linux in the desktop keyring when
+  `secret-tool` (libsecret-tools) is installed, so **Sign in** on the Copilot card runs
+  `copilot login`. Only the logins the Copilot CLI lists as signed in are looked up, each by its
+  exact name. Where that login cannot be read, as on macOS, the button runs `gh auth login` when
+  **Enable GitHub CLI Fallback** is on, and otherwise says what works.
+- **Claude Code's Sign in on macOS explains the options.** Its login goes to the Keychain, which
+  UsageAI does not read, so no sign-in is started that could not connect the card.
+- **Add Account… keeps its terminal open after a failed sign-in.** The terminal used to close with
+  the login, taking the error with it; it now waits for a key, starts in your home folder, and in a
+  folder you have not trusted the command is copied instead.
+
 ## 0.1.30
 
 ### Added

@@ -411,11 +411,11 @@ test("the account service keeps ~/.claude as the main login and finds an inherit
 });
 
 test("the main login's sign-in clears an inherited folder variable first", () => {
-  assert.equal(mainSignInCommand("claude", {}, "win32"), "claude");
+  assert.equal(mainSignInCommand("claude", {}, "win32"), "claude auth login --claudeai");
   assert.equal(mainSignInCommand("codex", { CODEX_HOME: " " }, "linux"), "codex login");
-  assert.equal(mainSignInCommand("claude", { CLAUDE_CONFIG_DIR: "C:\work" }, "win32"), "Remove-Item Env:CLAUDE_CONFIG_DIR -ErrorAction Ignore; claude");
+  assert.equal(mainSignInCommand("claude", { CLAUDE_CONFIG_DIR: "C:\work" }, "win32"), "Remove-Item Env:CLAUDE_CONFIG_DIR -ErrorAction Ignore; claude auth login --claudeai");
   assert.equal(mainSignInCommand("codex", { CODEX_HOME: "/srv/codex" }, "darwin"), "env -u CODEX_HOME codex login");
-  assert.equal(new ClaudeUsageClient().signInCommand, "claude");
+  assert.equal(new ClaudeUsageClient().signInCommand, "claude auth login --claudeai");
 });
 
 test("the account service asks about a found login on the first run and on later ones", async () => {

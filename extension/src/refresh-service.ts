@@ -157,6 +157,15 @@ export class UsageRefreshService {
     return this.activeRefresh;
   }
 
+  /**
+   * A manual refresh that starts after this call, for a login that just changed: one already
+   * running may have read the old login, so it is waited out and never taken for the answer.
+   */
+  public async refreshAfterCurrent(): Promise<void> {
+    await this.activeRefresh?.catch(() => undefined);
+    await this.refresh(true);
+  }
+
   public dispose(): void {
     this.disposed = true;
     if (this.timer) {

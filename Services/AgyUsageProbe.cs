@@ -542,6 +542,87 @@ internal static class AgyUsageProbe
         return startInfo;
     }
 
+    /// <summary>The first <c>agy</c> with a <c>login</c> command, by its own changelog.</summary>
+    private static readonly Version FirstVersionWithLogin = new(1, 5, 28);
+
+    /// <summary>
+    /// The official login, <c>agy login</c>, which signs in through the browser and exits. A version
+    /// before it opens plain, since its terminal UI asks for the sign-in. Null when agy is not installed.
+    /// </summary>
+    internal static ProcessStartInfo? CreateLoginStartInfo()
+    {
+        if (FindExecutable() is not { } executable)
+        {
+            return null;
+        }
+
+        var startInfo = new ProcessStartInfo(executable)
+        {
+            UseShellExecute = false,
+            WorkingDirectory = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+        };
+        ProcessSecurity.ApplyMinimalEnvironment(
+            startInfo,
+            "ANTIGRAVITY_CLI_PATH",
+            "GOOGLE_CLOUD_PROJECT",
+            "NODE_EXTRA_CA_CERTS",
+            "SSL_CERT_DIR",
+            "SSL_CERT_FILE");
+        if (HasLoginCommand(ReadVersion(executable)))
+        {
+            startInfo.ArgumentList.Add("login");
+        }
+
+        return startInfo;
+    }
+
+    /// <summary>False only for a version known to be older; one that cannot be read counts as current.</summary>
+    internal static bool HasLoginCommand(string? version) =>
+        !Version.TryParse(version?.Trim(), out var parsed) || parsed >= FirstVersionWithLogin;
+
+    /// <summary>
+    /// What <c>agy --version</c> prints (its file carries no version), or null. It takes about 0.4 s
+    /// and is asked only when the user presses Sign in, never on a refresh.
+    /// </summary>
+    internal static string? ReadVersion(string executable)
+    {
+        var startInfo = new ProcessStartInfo(executable, ["--version"])
+        {
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardInput = true,
+            RedirectStandardOutput = true,
+            WorkingDirectory = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+        };
+        ProcessSecurity.ApplyMinimalEnvironment(startInfo);
+        startInfo.Environment["CI"] = "1";
+        startInfo.Environment[DisableAutoUpdateVariable] = DisableAutoUpdateValue;
+        Process? process = null;
+        try
+        {
+            process = Process.Start(startInfo);
+            if (process is null)
+            {
+                return null;
+            }
+
+            process.StandardInput.Close();
+            // On the pool: this waits on the UI thread, where the read's continuations would never run.
+            var reader = process.StandardOutput;
+            var output = Task.Run(() => ProcessSecurity.DrainTextAsync(reader, 256, CancellationToken.None));
+            return process.WaitForExit(3_000) && output.Wait(500) ? output.Result : null;
+        }
+        catch (Exception exception) when (exception is System.ComponentModel.Win32Exception or InvalidOperationException or IOException or AggregateException)
+        {
+            return null;
+        }
+        finally
+        {
+            ProcessSecurity.TryKill(process);
+            process?.Dispose();
+        }
+    }
+
     /// <summary>Whether the official CLI is present, for the error shown once every Gemini path failed.</summary>
     internal static bool IsInstalled() => FindExecutable() is not null;
 

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { mkdir, mkdtemp, rm, utimes, writeFile } from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -17,12 +18,18 @@ import {
   accountIdForPath,
   correctsRememberedIdentity,
   identityKey,
+  loginEmail,
   readClaudeIdentity,
   rememberedIdentityKey,
   type AccountEntry,
   type AccountIdentity,
 } from "../src/accounts";
-import { keepAction, offerSignBackIn, signBackInAction, type SignBackInDependencies } from "../src/sign-back-in";
+import type { ProviderState } from "../src/model";
+import { loginShell } from "../src/login-terminal";
+import { canReadCopilotStore } from "../src/copilot-store";
+import { copilotSignInHelp, findCopilotLogin } from "../src/providers/copilot";
+import { findAgyLogin, hasLoginCommand } from "../src/providers/gemini";
+import { keepAction, offerSignBackIn, signInFromDashboard, signBackInAction, type SignBackInDependencies } from "../src/sign-back-in";
 
 const home = path.resolve(os.tmpdir(), "usageai-identity-home");
 const folder = (name: string): string => path.join(home, name);
@@ -323,12 +330,12 @@ test("the switch notice offers Sign Back In… and Keep, and signs in to the fol
   choice = undefined;
   assert.equal(await offerSignBackIn(dependencies, change(main)), "dismissed");
 
-  // The main login's terminal drops an inherited folder variable; Claude switches person with /login.
+  // The main login's terminal drops an inherited folder variable, and Claude's login page gets the email.
   calls.length = 0;
   choice = signBackInAction;
   assert.equal(await offerSignBackIn(dependencies, change(main, "me@example.com")), "signIn");
-  assert.deepEqual(logins[0], { name: "UsageAI: Claude Code sign-in", environment: { CLAUDE_CONFIG_DIR: null }, executable: "cli", args: ["--prefix"] });
-  assert.equal(calls[1], "info:In the terminal, type /login and sign in to me@example.com.");
+  assert.deepEqual(logins[0], { name: "UsageAI: Claude Code sign-in", environment: { CLAUDE_CONFIG_DIR: null }, executable: "cli", args: ["--prefix", "auth", "login", "--claudeai", "--email", "me@example.com"] });
+  assert.equal(calls[1], "info:Sign in to me@example.com in the browser.");
 
   // Another account's terminal gets its own folder.
   await offerSignBackIn(dependencies, change(work));
@@ -340,7 +347,7 @@ test("the switch notice offers Sign Back In… and Keep, and signs in to the fol
   terminal = false;
   calls.length = 0;
   await offerSignBackIn(dependencies, change(main, "me@example.com"));
-  assert.equal(calls[1], "copy:claude");
+  assert.equal(calls[1], "copy:claude auth login --claudeai");
   launch = undefined;
   terminal = true;
   calls.length = 0;
@@ -348,6 +355,153 @@ test("the switch notice offers Sign Back In… and Keep, and signs in to the fol
   assert.match(calls[1] ?? "", /^copy:.*CODEX_HOME.*\.codex-work.*codex login$/);
   assert.match(calls[2] ?? "", /^info:Run this in a terminal on this computer \(copied\)/);
   assert.equal(logins.length, 2);
+
+  // Only a plain address reaches the command line.
+  assert.equal(loginEmail("me+team@example.com (Acme & Co)"), "me+team@example.com");
+  for (const other of [undefined, "Acme", "another account", "--console@example.com", "me@example.com&calc", "%PATH%@example.com"]) {
+    assert.equal(loginEmail(other), undefined);
+  }
+});
+
+test("the dashboard's Sign in runs each card's own login and refreshes when its terminal closes", async () => {
+  const calls: string[] = [];
+  const logins: Array<{ environment: Readonly<Record<string, string | null>>; args: readonly string[]; onClosed?: () => void }> = [];
+  const entry = (unitKey: string, folderName: string): AccountEntry => ({
+    provider: "claude", id: "x", unitKey, path: folder(folderName), source: "found", identity: { email: "me@example.com" }, label: "x", hidden: false,
+  });
+  const shown = [entry("claude", ".claude"), entry("claude@1a2b3c4d", ".claude-work")];
+  const state = (id: string): ProviderState => ({
+    id, displayName: "Card", signInCommand: `${id} command`, accountUrl: "https://example.com", stale: false, refreshing: false,
+  });
+  let terminal = true;
+  let installed = true;
+  let moved = false;
+  let unreadable = "";
+  const dependencies = {
+    ui: {
+      info: (message: string) => { calls.push(`info:${message}`); },
+      copy: async (text: string) => { calls.push(`copy:${text}`); },
+      runLogin: (options: (typeof logins)[number]) => { logins.push(options); },
+    },
+    findSignIn: async (provider: string) => installed ? { executable: "cli", args: [provider] } : undefined,
+    account: (unitKey: string) => shown.find((candidate) => candidate.unitKey === unitKey),
+    folderExists: async () => !moved,
+    unreadableLogin: async (provider: string) => provider === unreadable ? "what works instead" : undefined,
+    canRunLoginInTerminal: () => terminal,
+    refresh: () => { calls.push("refresh"); },
+  };
+
+  for (const id of ["claude", "claude@1a2b3c4d", "codex", "copilot", "gemini"]) {
+    await signInFromDashboard(dependencies, state(id));
+  }
+  assert.deepEqual(logins.map((login) => login.environment), [
+    { CLAUDE_CONFIG_DIR: null }, { CLAUDE_CONFIG_DIR: folder(".claude-work") }, { CODEX_HOME: null }, { GH_TOKEN: null, GITHUB_TOKEN: null }, {},
+  ]);
+  assert.deepEqual(logins.map((login) => login.args.join(" ")), [
+    "claude --email me@example.com", "claude --email me@example.com", "codex", "copilot", "gemini",
+  ]);
+  assert.equal(calls.length, 0);
+  logins[0]?.onClosed?.();
+  assert.equal(calls.join(), "refresh");
+
+  // An account that is gone never signs in as the main login; it, a missing CLI and a remote window copy.
+  calls.length = 0;
+  await signInFromDashboard(dependencies, state("claude@ffffffff"));
+  installed = false;
+  await signInFromDashboard(dependencies, state("codex"));
+  installed = true;
+  terminal = false;
+  await signInFromDashboard(dependencies, state("gemini"));
+  assert.equal(logins.length, 5);
+  assert.deepEqual(calls.filter((call) => call.startsWith("copy:")), ["copy:claude@ffffffff command", "copy:codex command", "copy:gemini command"]);
+
+  // A login UsageAI could not read is never started, and neither is one for a folder that is gone,
+  // which the CLI would create again; the main login's standard folder may well be missing.
+  terminal = true;
+  calls.length = 0;
+  unreadable = "copilot";
+  await signInFromDashboard(dependencies, state("copilot"));
+  assert.deepEqual(calls, ["info:what works instead"]);
+  moved = true;
+  await signInFromDashboard(dependencies, state("claude@1a2b3c4d"));
+  assert.match(calls[1] ?? "", /^info:The folder of this login is gone: .*\.claude-work/);
+  assert.equal(calls.length, 2);
+  assert.equal(logins.length, 5);
+  await signInFromDashboard(dependencies, state("claude"));
+  assert.equal(logins.length, 6);
+});
+
+test("Copilot signs in through its own CLI or the GitHub CLI, and Gemini through agy login", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "usageai-logins-"));
+  const saved = { PATH: process.env.PATH, APPDATA: process.env.APPDATA, ANTIGRAVITY_CLI_PATH: process.env.ANTIGRAVITY_CLI_PATH };
+  const suffix = process.platform === "win32" ? ".exe" : "";
+  try {
+    process.env.PATH = root;
+    process.env.APPDATA = root;
+    const readable = async () => true;
+    const unreadableStore = async () => false;
+    assert.equal(await findCopilotLogin(true, readable), undefined);
+    const gh = path.join(root, `gh${suffix}`);
+    const agy = path.join(root, `agy${suffix}`);
+    await writeFile(gh, "", { mode: 0o755 });
+    await writeFile(agy, "", { mode: 0o755 });
+    const gitHub = { executable: gh, args: ["auth", "login", "--hostname", "github.com", "--web"] };
+    assert.deepEqual(await findCopilotLogin(true, readable), gitHub);
+    assert.equal(await findCopilotLogin(false, readable), undefined);
+    // Its own CLI comes first, but only where the login it saves can be read back; an npm install on
+    // Windows runs through Node, never its batch file.
+    if (process.platform === "win32") {
+      const script = path.join(root, "node_modules", "@github", "copilot", "npm-loader.js");
+      await mkdir(path.dirname(script), { recursive: true });
+      for (const file of [path.join(root, "copilot.cmd"), path.join(root, "node.exe"), script]) await writeFile(file, "");
+      assert.deepEqual(await findCopilotLogin(false, readable), { executable: path.join(root, "node.exe"), args: [script, "login"] });
+    }
+    const copilot = path.join(root, `copilot${suffix}`);
+    await writeFile(copilot, "", { mode: 0o755 });
+    assert.deepEqual(await findCopilotLogin(true, readable), { executable: copilot, args: ["login"] });
+    assert.deepEqual(await findCopilotLogin(true, unreadableStore), gitHub);
+    assert.equal(await findCopilotLogin(false, unreadableStore), undefined);
+    assert.deepEqual([await canReadCopilotStore("win32"), await canReadCopilotStore("darwin"), await canReadCopilotStore("linux")], [true, false, false]);
+    await writeFile(path.join(root, "secret-tool"), "", { mode: 0o755 });
+    assert.equal(await canReadCopilotStore("linux"), true);
+    assert.match(copilotSignInHelp("linux"), /secret-tool/);
+    assert.doesNotMatch(copilotSignInHelp("darwin"), /secret-tool/);
+    process.env.ANTIGRAVITY_CLI_PATH = agy;
+    assert.deepEqual(await findAgyLogin(async () => "1.6.3\n"), { executable: agy, args: ["login"] });
+    assert.deepEqual(await findAgyLogin(async () => "1.5.27"), { executable: agy, args: [] });
+    // One that cannot say its version counts as current.
+    assert.deepEqual((await findAgyLogin())?.args, ["login"]);
+    assert.deepEqual(["1.5.28", "1.6.0", "2.0.0", "", "0.9.99", "1.4.40"].map(hasLoginCommand), [true, true, true, true, false, false]);
+  } finally {
+    for (const [name, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("a sign-in terminal closes after a success and waits after a failure", () => {
+  const launch = { executable: "C:\\a & (b)\\cli.exe", args: ["login", "--email", "me@example.com"] };
+  assert.deepEqual(loginShell(launch, "win32", "C:\\Windows"), {
+    shellPath: "C:\\Windows\\System32\\cmd.exe",
+    shellArgs: "/d /v:off /s /c \"\"C:\\a & (b)\\cli.exe\" \"login\" \"--email\" \"me@example.com\" || pause\"",
+  });
+  // What cmd would expand, or no system folder to find it in, runs unwrapped.
+  assert.deepEqual(loginShell({ executable: "C:\\%TEMP%\\cli.exe", args: ["login"] }, "win32", "C:\\Windows"), { shellPath: "C:\\%TEMP%\\cli.exe", shellArgs: ["login"] });
+  assert.equal(loginShell(launch, "win32", "").shellPath, launch.executable);
+  assert.deepEqual((loginShell(launch, "linux").shellArgs as string[]).slice(2), ["sh", launch.executable, ...launch.args]);
+
+  // The system's shell really runs it: arguments arrive whole, and only a failure asks for a key.
+  const run = (code: number) => {
+    const shell = loginShell({ executable: process.execPath, args: ["-e", `console.log(process.argv[1]);process.exit(${code})`, "a & b"] });
+    return spawnSync(shell.shellPath, typeof shell.shellArgs === "string" ? [shell.shellArgs] : shell.shellArgs, {
+      encoding: "utf8", input: "\n", timeout: 20_000, windowsVerbatimArguments: true,
+    });
+  };
+  const [succeeded, failed] = [run(0), run(7)];
+  assert.equal(succeeded.stdout.trim(), "a & b");
+  assert.match(failed.stdout, /^a & b\r?\n[\s\S]*\S/);
 });
 
 async function writeClaudeLogin(

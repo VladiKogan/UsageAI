@@ -155,7 +155,7 @@ internal static partial class AccountLogin
 
     private static Func<string, ProcessStartInfo?> CreateStartInfo(string providerId) =>
         providerId.Equals(AccountDiscovery.ClaudeProviderId, StringComparison.OrdinalIgnoreCase)
-            ? ClaudeCodeUsageClient.CreateLoginStartInfo
+            ? folder => ClaudeCodeUsageClient.CreateLoginStartInfo(folder)
             : CodexUsageClient.CreateLoginStartInfo;
 
     private static async Task WatchLinesAsync(StreamReader reader, Action<string?> onLine, CancellationToken cancellationToken)

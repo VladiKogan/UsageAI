@@ -685,13 +685,14 @@ internal sealed class ClaudeCodeUsageClient : IAccountUsageClient
     }
 
     /// <summary>
-    /// The official login, <c>claude auth login --claudeai</c>, pointed at <paramref name="configDirectory"/>.
-    /// The CLI writes its own credential file there; UsageAI only starts it. Null when no Claude
-    /// CLI is installed.
+    /// The official login, <c>claude auth login --claudeai</c>, pointed at <paramref name="configDirectory"/>,
+    /// or at the main login's standard folder when null. The CLI writes its own credential file
+    /// there; UsageAI only starts it. <paramref name="email"/> is filled in on the login page. Null
+    /// when no Claude CLI is installed.
     /// </summary>
-    internal static ProcessStartInfo? CreateLoginStartInfo(string configDirectory) =>
+    internal static ProcessStartInfo? CreateLoginStartInfo(string? configDirectory, string? email = null) =>
         FindClaudeLaunch() is { } launch
-            ? CreateCliStartInfo(launch, configDirectory, LoginArguments)
+            ? CreateCliStartInfo(launch, configDirectory, email is null ? LoginArguments : [.. LoginArguments, "--email", email])
             : null;
 
     private static readonly string[] LoginArguments = ["auth", "login", "--claudeai"];

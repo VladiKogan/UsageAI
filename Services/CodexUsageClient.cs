@@ -935,10 +935,10 @@ internal sealed class CodexUsageClient : IAccountUsageClient
     }
 
     /// <summary>
-    /// The official login, <c>codex login</c>, with <c>CODEX_HOME</c> pointed at <paramref name="codexHome"/>.
-    /// The CLI writes its own <c>auth.json</c> there; UsageAI only starts it.
+    /// The official login, <c>codex login</c>, with <c>CODEX_HOME</c> pointed at <paramref name="codexHome"/>,
+    /// or left out for the main login's standard folder when null. The CLI writes its own <c>auth.json</c> there; UsageAI only starts it.
     /// </summary>
-    internal static ProcessStartInfo CreateLoginStartInfo(string codexHome) =>
+    internal static ProcessStartInfo CreateLoginStartInfo(string? codexHome) =>
         CreateCliStartInfo(FindCodexLaunch(), codexHome, LoginArguments);
 
     private static readonly string[] LoginArguments = ["login"];

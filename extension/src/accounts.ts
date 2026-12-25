@@ -654,6 +654,27 @@ export function commandWithEnvironment(
     : `${name}='${value.replaceAll("'", "'\\''")}' ${command}`;
 }
 
+/** The provider CLI's arguments for its whole sign-in; a bare `claude` only opens a session. */
+export function loginArguments(provider: AccountProviderId): readonly string[] {
+  return provider === "codex" ? ["login"] : ["auth", "login", "--claudeai"];
+}
+
+/** The sign-in as typed in a terminal. */
+export function loginCommand(provider: AccountProviderId): string {
+  return [provider, ...loginArguments(provider)].join(" ");
+}
+
+/**
+ * The email at the start of a person's description ("me@example.com (Team)"), for Claude's login
+ * page to fill in. Only plain address characters pass, since it ends up on a command line. Mirrors
+ * `LoginTerminal.EmailOf`.
+ */
+export function loginEmail(person: string | undefined): string | undefined {
+  return person && person.length <= 320
+    ? /^[A-Za-z0-9][A-Za-z0-9._+-]*@[A-Za-z0-9][A-Za-z0-9.-]*(?=$| \()/.exec(person)?.[0]
+    : undefined;
+}
+
 /**
  * The sign-in for the main login, which reads the standard folder. A terminal that inherits
  * `CLAUDE_CONFIG_DIR` / `CODEX_HOME` (as the editor did) would sign in to that folder instead, so
@@ -664,7 +685,7 @@ export function mainSignInCommand(
   environment: NodeJS.ProcessEnv = process.env,
   platform: NodeJS.Platform = process.platform,
 ): string {
-  const command = provider === "codex" ? "codex login" : "claude";
+  const command = loginCommand(provider);
   const variable = configDirectoryVariable(provider);
   if (!environment[variable]?.trim()) {
     return command;

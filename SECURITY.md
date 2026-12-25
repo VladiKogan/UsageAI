@@ -53,6 +53,16 @@ If a provider secret may have been exposed, revoke or rotate it with that provid
   plus the email, for labels. When a Claude login cannot
   be read, `.claude.json` is checked for a `primaryApiKey` only to say the login was switched to
   API billing; whether one exists is all that is used, and the key is never kept, sent or shown.
+- Signing in from the dashboard (**Sign in**) or back in (**Sign back in…**, **Re-authenticate**)
+  starts the provider's official login in a terminal window, only when you ask:
+  `claude auth login --claudeai`, `codex login`, `copilot login`, or `agy login` (plain `agy` before
+  1.5.28; its `--version` is asked first). Where the editor extension cannot read the login
+  `copilot login` saves, or the Copilot CLI is not installed, it runs `gh auth login` for Copilot
+  instead, and only with the GitHub CLI fallback on. UsageAI
+  passes Claude and Codex the account's folder, Claude the email the login had before, and Copilot
+  the host in `COPILOT_GH_HOST` / `GH_HOST`, reads nothing the terminal shows, and only waits for the
+  window to close. The terminal starts in the home folder, and the extension opens none in a
+  workspace that is not trusted.
 - "Sign in to another account" starts the provider's official login, `claude auth login --claudeai`
   or `codex login`, with `CLAUDE_CONFIG_DIR` / `CODEX_HOME` pointing at a new or empty folder the user
   confirmed. The CLI performs the whole OAuth sign-in in the browser and writes its own credential
@@ -75,6 +85,11 @@ If a provider secret may have been exposed, revoke or rotate it with that provid
   `CLAUDE_CONFIG_DIR` / `CODEX_HOME` is used, and only the file's path is kept in settings. Anything
   else such a file holds, an API key included, is never stored, logged or sent, and the files are
   never changed.
+- The editor extension reads the Copilot CLI's saved login from the system credential store: on Windows
+  with a fixed PowerShell script that calls `CredRead`, on Linux with `secret-tool lookup`, and never on
+  macOS. It looks up only the `copilot-cli/<host URL>:<login>` names that `~/.copilot/config.json` lists,
+  passes them on standard input or as separate arguments, and receives the token over a pipe. The token
+  is kept in memory only, and UsageAI never writes, changes or lists the store's entries.
 - GitHub Copilot tokens are sent only to the GitHub service that issued them: `api.github.com` for
   github.com and `api.<host>` for a GitHub Enterprise Cloud host (`*.ghe.com`), as named by the
   credential file the token came from, or by the account a Windows Credential Manager entry was

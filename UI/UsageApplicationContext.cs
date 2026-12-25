@@ -129,6 +129,7 @@ internal sealed class UsageApplicationContext : ApplicationContext
         _popup = new UsagePopupForm(_settings);
         _popup.RefreshRequested += async (_, _) => await RefreshRequestedByUserAsync();
         _popup.ProviderRefreshRequested += async (_, eventArgs) => await RetryProviderAsync(eventArgs.Status.ProviderId);
+        _popup.SignIn = SignInFromDashboard;
         _popup.SettingsRequested += (_, _) => OpenSettings();
         _popup.AddAccountRequested += (_, _) => OpenAddAccount();
         _popup.ReorderRequested += (_, eventArgs) => MoveCard(eventArgs.Moved, eventArgs.Target, eventArgs.After);
@@ -517,6 +518,58 @@ internal sealed class UsageApplicationContext : ApplicationContext
         {
             _ = _service.RefreshProviderAsync(added, _popup.Visible);
         }
+    }
+
+    /// <summary>
+    /// The dashboard's Sign in: a terminal running the login in that card's own folder. Returns the
+    /// line to show, or null when none opened and the command should be copied. A preview's sample
+    /// providers never sign a real login in, and an account that is gone is never signed in as the
+    /// main login. No login or command is given for a folder that was moved or deleted: the CLI
+    /// would create it again beside the one it moved to.
+    /// </summary>
+    internal string? SignInFromDashboard(ProviderStatus status)
+    {
+        var key = status.ProviderId;
+        var account = _settings.FindAccount(key);
+        var isMain = ProviderKey.IsDefault(key);
+        if (_isExiting || (!isMain && account?.Path is null) ||
+            _clients.Any(client => client is PreviewUsageClient))
+        {
+            return null;
+        }
+
+        if (!isMain && !Directory.Exists(account!.Path))
+        {
+            return "This login's folder is gone. Use Locate… or Remove in Settings → Accounts.";
+        }
+
+        if (LoginTerminal.Open(status.Kind, isMain ? null : account!.Path, account?.Email) is not { } closed)
+        {
+            return null;
+        }
+
+        _ = RefreshAfterSignInAsync(key, closed);
+        return "Sign in in the terminal; UsageAI refreshes when it closes.";
+    }
+
+    /// <summary>
+    /// Reads <paramref name="key"/> again once its sign-in terminal has closed, past any backoff. A
+    /// repeat is not polled, so its login is looked at first and it is a client again if it no
+    /// longer repeats anyone.
+    /// </summary>
+    internal async Task RefreshAfterSignInAsync(string key, Task closed)
+    {
+        await closed;
+        RunOnUi(() =>
+        {
+            if (_isExiting)
+            {
+                return;
+            }
+
+            ScanAccountsIfDue();
+            _ = _service.RefreshProviderAsync(key, _popup.Visible);
+        });
     }
 
     private void OnServiceUpdated(object? sender, EventArgs eventArgs) => RunOnUi(() =>

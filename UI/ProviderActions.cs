@@ -7,8 +7,8 @@ internal enum ProviderCardAction
 {
     None,
 
-    /// <summary>Copy the provider's sign-in command to the clipboard.</summary>
-    CopyCommand,
+    /// <summary>Sign the provider in: a terminal running its login, else its command on the clipboard.</summary>
+    SignIn,
 
     /// <summary>Open the provider's usage page in the browser.</summary>
     OpenAccount,

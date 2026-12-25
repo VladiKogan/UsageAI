@@ -1,6 +1,6 @@
 import { access, readdir, realpath, stat } from "node:fs/promises";
 import * as path from "node:path";
-import { commandWithEnvironment, defaultLoginFolder, hasClaudeApiKeyLogin, mainSignInCommand } from "../accounts";
+import { commandWithEnvironment, defaultLoginFolder, hasClaudeApiKeyLogin, loginCommand, mainSignInCommand } from "../accounts";
 import { claudeBundledPaths, findBundledExecutable, noExtensions, type ExtensionPathResolver } from "../bundled-cli";
 import { UsageProviderError } from "../errors";
 import { clampPercent, type UsageClient, type UsageMetric, type UsageSnapshot } from "../model";
@@ -56,6 +56,11 @@ export interface ClaudeAccount {
   readonly configDirectory: string;
 }
 
+/** What works for Claude Code on macOS, where its own login goes to the Keychain. */
+export const claudeKeychainHelp =
+  "On macOS, Claude Code saves its login in the Keychain, which UsageAI does not read, so signing in would not connect "
+  + "this card. Set USAGEAI_CLAUDE_OAUTH_TOKEN, or use a login saved in .credentials.json in the account's folder.";
+
 export class ClaudeUsageClient implements UsageClient {
   public readonly id: string;
   public readonly displayName = "Claude Code";
@@ -77,7 +82,7 @@ export class ClaudeUsageClient implements UsageClient {
   ) {
     this.id = account ? `claude@${account.id}` : "claude";
     this.signInCommand = account
-      ? commandWithEnvironment("CLAUDE_CONFIG_DIR", account.configDirectory, "claude auth login --claudeai")
+      ? commandWithEnvironment("CLAUDE_CONFIG_DIR", account.configDirectory, loginCommand("claude"))
       : mainSignInCommand("claude");
   }
 

@@ -10,6 +10,7 @@ import {
   credentialFileName,
   exceedsConfiguredAccounts,
   identityKey,
+  loginArguments,
   maxConfiguredAccounts,
   proposeLoginFolder,
   providerTitle,
@@ -279,7 +280,7 @@ async function signIn(dependencies: AddAccountDependencies, provider: AccountPro
   const created = state === "missing";
   await fileSystem.createFolder(folder);
   const variable = configDirectoryVariable(provider);
-  const loginArgs = provider === "claude" ? ["auth", "login", "--claudeai"] : ["login"];
+  const loginArgs = loginArguments(provider);
   let closed: PromiseLike<void> | undefined;
   if (dependencies.canRunLoginInTerminal?.() ?? true) {
     closed = ui.runLogin({
