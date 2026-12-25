@@ -110,7 +110,7 @@ export class CodexUsageClient implements UsageClient {
         id: 1,
         method: "initialize",
         params: {
-          clientInfo: { name: "usage-ai-vscode", title: "UsageAI", version: "0.1.30" },
+          clientInfo: { name: "usage-ai-vscode", title: "UsageAI", version: "0.1.31" },
           capabilities: { experimentalApi: true },
         },
       });
