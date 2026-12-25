@@ -153,6 +153,7 @@ internal static class Program
         ("extra accounts read only their own login folder", AccountTests.TestAccountClientsReadOwnFolderAsync),
         ("refresh keeps accounts apart and notices a new person", AccountTests.TestRefreshServiceKeepsAccountsApartAsync),
         ("sign in to another account runs the official login", AccountTests.TestAccountSignInAsync),
+        ("signing back in runs the official login in a terminal", AccountTests.TestSignInTerminalAsync),
         ("settings account page and the popup's account banner", AccountTests.TestAccountSettingsAndBannerAsync),
         ("the tray app scans, rebuilds and answers account banners", AccountTests.TestApplicationContextAccountsAsync),
         ("diagnostics name the account, never its token", AccountTests.TestAccountDiagnosticsAsync),
@@ -326,6 +327,9 @@ internal static class Program
         // preference, and that must never reach this machine's real Run key.
         var startupRoot = $@"Software\UsageAI-Tests-{Guid.NewGuid():N}";
         StartupManager.SetRegistryRootForTests(startupRoot);
+
+        // No check opens a terminal or starts a real sign-in; one that needs to see it replaces this.
+        LoginTerminal.Opener = static _ => null;
 
         // An exception in a UI callback fails the check that pumped it, rather than opening
         // WinForms' crash dialog on the desktop and leaving the run waiting on it.
@@ -1296,7 +1300,7 @@ internal static class Program
             _ => Task.FromResult<UsageSnapshot?>(null),
             _ => Task.FromResult<UsageSnapshot?>(expected));
         Equal(expected, await client.GetUsageAsync());
-        Equal("agy", client.SignInCommand);
+        Equal("agy login", client.SignInCommand);
     }
 
     private static Task TestGeminiJwtExtractionAsync()

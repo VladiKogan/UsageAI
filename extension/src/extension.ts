@@ -3,7 +3,7 @@ import * as os from "node:os";
 import { isDeepStrictEqual } from "node:util";
 import * as vscode from "vscode";
 import { AccountService, accountChangeCheckMs, accountsStateKey } from "./account-service";
-import { orderUnits, isAccountUnitKey, providerKindOf, type AccountEntry, type AccountProviderId } from "./accounts";
+import { loginArguments, orderUnits, isAccountUnitKey, providerKindOf, type AccountEntry, type AccountProviderId } from "./accounts";
 import { addAccount, SettingNotRegisteredError, type AddAccountUi, type LoginLaunch } from "./add-account";
 import { localExtensionPath, type ExtensionPathResolver } from "./bundled-cli";
 import {
@@ -25,12 +25,14 @@ import {
   type UsageClient,
   type UsageSnapshot,
 } from "./model";
+import { loginShell } from "./login-terminal";
 import { projectLinks } from "./project-links";
-import { offerSignBackIn, type SignBackInUi } from "./sign-back-in";
-import { ClaudeUsageClient, findClaudeLaunch, installedClaudeCliVersion, runClaudeAuthRecovery } from "./providers/claude";
+import { offerSignBackIn, signInFromDashboard, type SignBackInUi } from "./sign-back-in";
+import { ClaudeUsageClient, claudeKeychainHelp, findClaudeLaunch, installedClaudeCliVersion, runClaudeAuthRecovery } from "./providers/claude";
 import { CodexUsageClient, findCodexLaunch } from "./providers/codex";
-import { CopilotUsageClient } from "./providers/copilot";
-import { disposeAgyHub, GeminiUsageClient } from "./providers/gemini";
+import { canReadCopilotStore } from "./copilot-store";
+import { CopilotUsageClient, copilotSignInHelp, findCopilotLogin } from "./providers/copilot";
+import { disposeAgyHub, findAgyLogin, GeminiUsageClient } from "./providers/gemini";
 import { UsageRefreshService } from "./refresh-service";
 import { userHome } from "./security";
 import { StatusBarController } from "./status-bar";
@@ -113,6 +115,9 @@ export { resolveStatusBarAccounts } from "./status-bar-picker";
 
 export function activate(context: vscode.ExtensionContext): void {
   const extensionPath = bundledCliResolver(context);
+  // In a remote window with UsageAI on this computer a terminal opens on the remote host, and VS Code
+  // refuses every terminal in a folder the user has not trusted; the command is copied instead.
+  const canRunLoginInTerminal = (): boolean => !extensionPath.runsLocallyInRemoteWindow && vscode.workspace.isTrusted;
   const configuration = () => vscode.workspace.getConfiguration("usageai");
   const claudeCliVersion = () => installedClaudeCliVersion(extensionPath);
   const baseClients: Record<UsageProviderId, UsageClient> = {
@@ -144,7 +149,7 @@ export function activate(context: vscode.ExtensionContext): void {
       ui: vscodeSignBackInUi(),
       providerName: (provider) => baseClients[provider].displayName,
       findLogin: (provider) => findLogin(provider),
-      canRunLoginInTerminal: () => !extensionPath.runsLocallyInRemoteWindow,
+      canRunLoginInTerminal,
     }, change).catch(() => undefined),
   });
   let accountsLoaded = false;
@@ -174,6 +179,7 @@ export function activate(context: vscode.ExtensionContext): void {
   const incidentTimer = setInterval(checkIncidents, 60_000);
   incidentTimer.unref();
   const removeIncidentListener = incidents.onDidChange(() => refreshService.incidentsChanged());
+  let signInState: ((state: ProviderState) => Promise<void>) | undefined;
   const dashboard = new UsageDashboardViewProvider(
     refreshService,
     () => clampMinutes(configuration().get("warningPercent", 72), 1, 100),
@@ -209,6 +215,7 @@ export function activate(context: vscode.ExtensionContext): void {
           void vscode.window.showErrorMessage(`UsageAI could not save the new order: ${error instanceof Error ? error.message : String(error)}`);
         }
       },
+      signIn: (state) => signInState?.(state),
       // The review link opens the store this editor installs from; the new issue starts with the
       // versions. Read once: none of it changes while the window lives.
       projectLinks: projectLinks({
@@ -313,6 +320,32 @@ export function activate(context: vscode.ExtensionContext): void {
     }
   };
 
+  signInState = (state) => signInFromDashboard({
+    ui: vscodeSignBackInUi(),
+    findSignIn: async (provider) => {
+      if (provider === "copilot") {
+        return findCopilotLogin(configuration().get("enableGitHubCliFallback", false));
+      }
+      if (provider === "gemini") {
+        return findAgyLogin();
+      }
+      const launch = await findLogin(provider);
+      return launch ? { executable: launch.executable, args: [...launch.args, ...loginArguments(provider)] } : undefined;
+    },
+    account: (unitKey) => accounts.accounts.find((entry) => entry.unitKey === unitKey),
+    folderExists: (folder) => stat(folder).then((entry) => entry.isDirectory(), () => false),
+    unreadableLogin: async (provider) => {
+      if (provider === "copilot") {
+        const readable = await canReadCopilotStore() || await findCopilotLogin(configuration().get("enableGitHubCliFallback", false));
+        return readable ? undefined : copilotSignInHelp();
+      }
+      return provider === "claude" && process.platform === "darwin" ? claudeKeychainHelp : undefined;
+    },
+    canRunLoginInTerminal,
+    // The folder may hold someone else now, so the accounts are worked out before the reading.
+    refresh: () => void accounts.checkForChanges().catch(() => undefined).then(() => refreshService.refreshAfterCurrent()),
+  }, state);
+
   context.subscriptions.push(
     dashboard,
     statusBars,
@@ -340,7 +373,7 @@ export function activate(context: vscode.ExtensionContext): void {
       configuredAccounts: () => configuration().get<unknown>("accounts", []),
       saveConfiguredAccounts,
       findLogin,
-      canRunLoginInTerminal: () => !extensionPath.runsLocallyInRemoteWindow,
+      canRunLoginInTerminal,
       afterAdd: async () => {
         await accounts.reload();
         await accounts.scan();
@@ -455,24 +488,7 @@ function vscodeAddAccountUi(): AddAccountUi {
     error: (message) => void vscode.window.showErrorMessage(message),
     offerReload: showReloadError,
     copy: (text) => vscode.env.clipboard.writeText(text),
-    runLogin: (options) => {
-      const terminal = vscode.window.createTerminal({
-        name: options.name,
-        shellPath: options.executable,
-        shellArgs: [...options.args],
-        env: { ...options.environment },
-      });
-      terminal.show();
-      const closed = new Promise<void>((resolve) => {
-        const listener = vscode.window.onDidCloseTerminal((candidate) => {
-          if (candidate === terminal) {
-            listener.dispose();
-            resolve();
-          }
-        });
-      });
-      return { closed };
-    },
+    runLogin: (options) => ({ closed: new Promise<void>((resolve) => openLoginTerminal({ ...options, onClosed: resolve })) }),
     waitWithProgress: (title, task) => vscode.window.withProgress(
       { location: vscode.ProgressLocation.Notification, title, cancellable: true },
       (_progress, token) => task(() => token.isCancellationRequested),
@@ -486,15 +502,28 @@ function vscodeSignBackInUi(): SignBackInUi {
     warn: (message, ...actions) => vscode.window.showWarningMessage(message, ...actions),
     info: (message) => void vscode.window.showInformationMessage(message),
     copy: (text) => vscode.env.clipboard.writeText(text),
-    runLogin: (options) => {
-      vscode.window.createTerminal({
-        name: options.name,
-        shellPath: options.executable,
-        shellArgs: [...options.args],
-        env: { ...options.environment },
-      }).show();
-    },
+    runLogin: openLoginTerminal,
   };
+}
+
+/** The one way a sign-in terminal opens: it closes after a success and waits for a key after a failure. */
+function openLoginTerminal(options: Parameters<SignBackInUi["runLogin"]>[0]): void {
+  const terminal = vscode.window.createTerminal({
+    name: options.name,
+    ...loginShell(options),
+    env: { ...options.environment },
+    // Never the open project's folder, whose own settings the CLI could read.
+    cwd: userHome(),
+  });
+  terminal.show();
+  if (options.onClosed) {
+    const listener = vscode.window.onDidCloseTerminal((candidate) => {
+      if (candidate === terminal) {
+        listener.dispose();
+        options.onClosed?.();
+      }
+    });
+  }
 }
 
 /** An error whose Reload Window button reloads the window, for a setting it has not registered yet. */

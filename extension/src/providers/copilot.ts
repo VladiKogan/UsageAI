@@ -1,5 +1,7 @@
+import { access } from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
+import { canReadCopilotStore, copilotStoreAccounts, readCopilotStore, type SavedCopilotLogin } from "../copilot-store";
 import { UsageProviderError } from "../errors";
 import { clampPercent, type UsageClient, type UsageMetric, type UsageSnapshot } from "../model";
 import {
@@ -12,6 +14,55 @@ import {
   userHome,
 } from "../security";
 import { getBoolean, getNumber, getObject, getString, isObject, parseDate } from "./json";
+
+/** Signs `gh` in to the one host UsageAI asks it about, in the browser. */
+const gitHubCliLoginArguments = ["auth", "login", "--hostname", "github.com", "--web"] as const;
+
+/**
+ * The login the Copilot card's Sign in runs: the Copilot CLI's own `copilot login` where the login it
+ * saves can be read back, else the GitHub CLI's while the opt-in fallback reads that one. Nothing
+ * when neither fits, or the CLI is not installed.
+ */
+export async function findCopilotLogin(
+  gitHubCliFallback: boolean,
+  storeReadable: () => Promise<boolean> = canReadCopilotStore,
+): Promise<{ readonly executable: string; readonly args: readonly string[] } | undefined> {
+  const copilot = await storeReadable() ? await findCopilotCli() : undefined;
+  if (copilot) {
+    return { executable: copilot.executable, args: [...copilot.args, "login"] };
+  }
+  const gh = gitHubCliFallback ? await findExecutable(process.platform === "win32" ? ["gh.exe"] : ["gh"]) : undefined;
+  return gh ? { executable: gh, args: gitHubCliLoginArguments } : undefined;
+}
+
+/** The Copilot CLI as a program: an npm install on Windows runs through Node, never its batch file. */
+async function findCopilotCli(): Promise<{ readonly executable: string; readonly args: readonly string[] } | undefined> {
+  if (process.platform !== "win32") {
+    const executable = await findExecutable(["copilot"]);
+    return executable ? { executable, args: [] } : undefined;
+  }
+  const npm = process.env.APPDATA ? path.join(process.env.APPDATA, "npm", "copilot.cmd") : undefined;
+  const command = await findExecutable(["copilot.exe", "copilot.cmd"]) ?? (npm && await exists(npm) ? npm : undefined);
+  if (!command?.toLowerCase().endsWith(".cmd")) {
+    return command ? { executable: command, args: [] } : undefined;
+  }
+  const directory = path.dirname(command);
+  const script = path.join(directory, "node_modules", "@github", "copilot", "npm-loader.js");
+  const localNode = path.join(directory, "node.exe");
+  const node = await exists(localNode) ? localNode : await findExecutable(["node.exe"]);
+  return node && await exists(script) ? { executable: node, args: [script] } : undefined;
+}
+
+function exists(file: string): Promise<boolean> {
+  return access(file).then(() => true, () => false);
+}
+
+/** What works for Copilot where the login `copilot login` saves cannot be read back. */
+export function copilotSignInHelp(platform: NodeJS.Platform = process.platform): string {
+  return "UsageAI cannot read the login the Copilot CLI saves in this computer's credential store. "
+    + (platform === "linux" ? "Install secret-tool (libsecret-tools) and press Sign in again, turn on " : "Turn on ")
+    + "Enable GitHub CLI Fallback in UsageAI's settings to use the GitHub CLI's login, or set COPILOT_GITHUB_TOKEN.";
+}
 
 const userEndpoint = "https://api.github.com/copilot_internal/user";
 
@@ -75,14 +126,29 @@ export function namesUnreadableHost(key: string): boolean {
 export class CopilotUsageClient implements UsageClient {
   public readonly id = "copilot";
   public readonly displayName = "GitHub Copilot";
-  public readonly signInCommand = "copilot";
+  public readonly signInCommand = process.platform === "darwin" ? `gh ${gitHubCliLoginArguments.join(" ")}` : "copilot login";
   public readonly accountUrl = "https://github.com/settings/copilot/features";
   private readonly rejectedTokens = new Set<string>();
   private workingToken: string | undefined;
+  /** The credential store's answer for `accounts`, kept while usage can be read. */
+  private savedLogins: { readonly accounts: string; readonly logins: readonly SavedCopilotLogin[] } | undefined;
 
-  public constructor(private readonly enableGitHubCliFallback: () => boolean) {}
+  public constructor(
+    private readonly enableGitHubCliFallback: () => boolean,
+    private readonly readStore: (accounts: readonly string[]) => Promise<readonly SavedCopilotLogin[]> = readCopilotStore,
+  ) {}
 
   public async getUsage(signal?: AbortSignal): Promise<UsageSnapshot> {
+    try {
+      return await this.readUsage(signal);
+    } catch (error) {
+      // The user may sign in again under the same name, so a failure asks the store afresh.
+      this.savedLogins = undefined;
+      throw error;
+    }
+  }
+
+  private async readUsage(signal?: AbortSignal): Promise<UsageSnapshot> {
     const tokens = await this.findTokens();
     if (tokens.length === 0) {
       throw new UsageProviderError(
@@ -147,18 +213,38 @@ export class CopilotUsageClient implements UsageClient {
 
   private async findTokens(): Promise<string[]> {
     const tokens = new Set<string>();
+    let accounts: readonly string[] = [];
     addToken(tokens, process.env.COPILOT_GITHUB_TOKEN);
     for (const candidate of credentialFileCandidates()) {
       try {
-        addTokensFromValue(tokens, JSON.parse(await readBoundedText(candidate)) as unknown, 0);
+        // The Copilot CLI heads its files with `//` lines.
+        const value = JSON.parse((await readBoundedText(candidate)).replace(/^\s*\/\/.*$/gm, "")) as unknown;
+        addTokensFromValue(tokens, value, 0);
+        if (candidate === copilotConfigFile()) {
+          accounts = copilotStoreAccounts(value);
+        }
       } catch {
         // Optional credential sources can be absent, locked, or use another format.
+      }
+    }
+    for (const { account, token } of await this.findSavedLogins(accounts)) {
+      if (!namesUnreadableHost(account)) {
+        addToken(tokens, token, hostFromKey(account, false));
       }
     }
     if (this.enableGitHubCliFallback()) {
       addToken(tokens, await readGitHubCliToken());
     }
     return [...tokens].slice(0, 16);
+  }
+
+  /** Asking the store starts a process (about 0.9 s on Windows), so an answer is kept while the CLI names the same logins. */
+  private async findSavedLogins(accounts: readonly string[]): Promise<readonly SavedCopilotLogin[]> {
+    const key = accounts.join("\n");
+    if (this.savedLogins?.accounts !== key) {
+      this.savedLogins = { accounts: key, logins: accounts.length > 0 ? await this.readStore(accounts) : [] };
+    }
+    return this.savedLogins.logins;
   }
 }
 
@@ -260,10 +346,15 @@ export function monthlyWindowMinutes(resetsAt: string): number | undefined {
   return Math.floor((end.getTime() - start.getTime()) / 60_000);
 }
 
+/** The Copilot CLI's own state: who is signed in, and the token too where it has no credential store. */
+function copilotConfigFile(): string {
+  return path.join(userHome(), ".copilot", "config.json");
+}
+
 function credentialFileCandidates(): string[] {
   const home = userHome();
   const candidates = [
-    path.join(home, ".copilot", "config.json"),
+    copilotConfigFile(),
     path.join(home, ".copilot", "settings.json"),
     path.join(home, ".config", "github-copilot", "apps.json"),
   ];

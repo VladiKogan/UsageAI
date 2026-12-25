@@ -70,7 +70,7 @@ You only need one of these sign-in methods:
 | --- | --- |
 | Codex | A Codex sign-in created by `codex login` or OpenAI's Codex extension |
 | Claude Code | A Claude Code sign-in created by running `claude` or Anthropic's Claude Code extension, or the optional `USAGEAI_CLAUDE_SESSION_KEY` environment variable |
-| GitHub Copilot | A supported local Copilot credential, `COPILOT_GITHUB_TOKEN`, or the optional GitHub CLI fallback |
+| GitHub Copilot | A supported local Copilot credential, the login `copilot login` saves (Windows, or Linux with `secret-tool`), `COPILOT_GITHUB_TOKEN`, or the optional GitHub CLI fallback |
 | Google Gemini | A sign-in through Google's Antigravity VS Code extension or `agy` (recommended), a Gemini CLI sign-in, or a running Antigravity language server |
 
 For Codex, UsageAI first reads usage directly from ChatGPT with the access token of the existing
@@ -137,7 +137,7 @@ Open **UsageAI: Open Settings** to personalize the extension. The settings are i
   highest-used Session, Rolling, and Monthly limit. It does not change Status Bar readings.
 - The foreground and background refresh intervals control how often readings update while the dashboard is open or hidden.
 
-For GitHub Copilot, **Enable GitHub CLI Fallback** lets UsageAI run `gh auth token` only when it cannot use a supported local credential file. This option is off by default, and like the provider list it is a setting of your own: a value in a workspace's `.vscode/settings.json` is ignored, so opening a repository cannot turn it on.
+For GitHub Copilot, **Enable GitHub CLI Fallback** lets UsageAI run `gh auth token` only when it cannot use a supported local credential file. With it on, **Sign in** on the Copilot card runs `gh auth login` where the Copilot CLI is not installed or its saved login cannot be read, as on macOS. This option is off by default, and like the provider list it is a setting of your own: a value in a workspace's `.vscode/settings.json` is ignored, so opening a repository cannot turn it on.
 
 ## Reading the dashboard
 

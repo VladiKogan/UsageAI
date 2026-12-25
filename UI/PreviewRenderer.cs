@@ -480,7 +480,7 @@ internal static class PreviewRenderer
 
     /// <summary>
     /// The sample providers in every non-happy state the windows must handle: signed out with a
-    /// copyable sign-in command, still loading, stale with an error, and connected with only
+    /// Sign in button, still loading, stale with an error, and connected with only
     /// unlimited allowances. The popup lists connected providers only, so it shows the last two;
     /// the dashboard shows all four.
     /// </summary>

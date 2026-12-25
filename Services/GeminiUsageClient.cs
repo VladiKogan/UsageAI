@@ -90,7 +90,7 @@ internal sealed class GeminiUsageClient : IUsageClient, IForcedRefreshAware
 
     public string DisplayName => "Google Gemini";
 
-    public string SignInCommand => "agy";
+    public string SignInCommand => "agy login";
 
     public Uri AccountUrl { get; } = new("https://aistudio.google.com/");
 

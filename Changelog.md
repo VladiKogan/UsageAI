@@ -4,6 +4,29 @@ All notable changes to UsageAI are documented here.
 
 The project follows [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Changed
+
+- **Signing an account back in now opens the terminal for you.** **Sign back in…** and
+  **Re-authenticate** used to copy a command that only started Claude Code, leaving you to open a
+  terminal and type `/login`. They now open a terminal running the provider's own
+  `claude auth login` or `codex login` for that folder, with the previous person's email filled in
+  on Claude's login page. The window closes when the sign-in succeeds, stays open to show an error
+  when it does not, and UsageAI reads the account again once it has closed. If no terminal can be
+  opened, the command is still offered to copy.
+- **The dashboard's sign-in button opens the terminal too.** A signed-out provider now has
+  **Sign in** where it had a command to copy: it runs `claude auth login`, `codex login`,
+  `copilot login` or `agy login` in a terminal, for an extra account in its own folder, and UsageAI
+  refreshes when the window closes. Copilot signs in on your own host when `COPILOT_GH_HOST` or
+  `GH_HOST` is set. An `agy` older than 1.5.28 has no login command, so it opens and asks for the
+  sign-in itself; close it when you are done. The command is copied only when no terminal can be
+  opened. An account whose folder was moved or deleted is not signed in: you are pointed to
+  **Locate…** instead.
+- **The sign-in commands UsageAI copies are the whole sign-in.** They are now
+  `claude auth login --claudeai` instead of `claude`, `copilot login` instead of `copilot`, and
+  `agy login` instead of `agy`.
+
 ## [0.23.0] - 2026-12-21
 
 ### Added

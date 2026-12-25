@@ -141,7 +141,7 @@ Gemini 60% | 30%
 | Launch UsageAI again | Brings the running window forward |
 | `Esc` | Back to the tray |
 | `Enter` on a popup provider | Opens the dashboard |
-| `Tab` / `Enter` in the dashboard | Walks its links and buttons: open a provider's usage page, copy a sign-in command, or retry one provider |
+| `Tab` / `Enter` in the dashboard | Walks its links and buttons: open a provider's usage page, sign a provider in, or retry one provider |
 
 The dashboard is a normal Windows window: move it, resize it, maximize it, or close it back to the tray. It grows to fit the table, scrolls only when the table is taller than the window, and drops the forecast column on narrow windows rather than squeezing every cell.
 

@@ -2,10 +2,17 @@ import type { AccountIdentityChange } from "./account-service";
 import {
   commandWithEnvironment,
   configDirectoryVariable,
+  isAccountProviderId,
+  loginArguments,
+  loginCommand,
+  loginEmail,
   mainSignInCommand,
+  type AccountEntry,
   type AccountProviderId,
 } from "./accounts";
 import type { LoginLaunch } from "./add-account";
+import type { ProviderState } from "./model";
+import type { UsageProviderId } from "./status-bar-picker";
 
 export const signBackInAction = "Sign Back In…";
 export const keepAction = "Keep";
@@ -25,7 +32,67 @@ export interface SignBackInUi {
     readonly environment: Readonly<Record<string, string | null>>;
     readonly executable: string;
     readonly args: readonly string[];
+    /** Called once the terminal has closed. */
+    readonly onClosed?: () => void;
   }): void;
+}
+
+export interface DashboardSignInDependencies {
+  readonly ui: Pick<SignBackInUi, "info" | "copy" | "runLogin">;
+  /** The provider's official CLI and the arguments that sign in, or nothing when it is not installed. */
+  readonly findSignIn: (provider: UsageProviderId) => Promise<LoginLaunch | undefined>;
+  /** The Claude or Codex account a card shows, or nothing for one that is gone. */
+  readonly account: (unitKey: string) => AccountEntry | undefined;
+  /** Whether an extra account's folder is still there. */
+  readonly folderExists: (folder: string) => Promise<boolean>;
+  /** Why UsageAI could not read what a sign-in here saves, and what works instead; else nothing. */
+  readonly unreadableLogin?: (provider: UsageProviderId) => Promise<string | undefined>;
+  /** False where no terminal may open on this computer: a remote window, or an untrusted folder. */
+  readonly canRunLoginInTerminal?: () => boolean;
+  /** Reads the provider again once the terminal has closed. */
+  readonly refresh: () => void;
+}
+
+/**
+ * The dashboard's Sign in: runs the provider's own login in a terminal, for Claude Code and Codex in
+ * that card's folder, and refreshes once it closes. Without a terminal on this computer, without the
+ * CLI, or for an account that is gone, the command is copied instead. No login is started that
+ * UsageAI could not read afterwards, nor for a folder that was moved or deleted, which the CLI
+ * would create again beside the one it moved to.
+ */
+export async function signInFromDashboard(dependencies: DashboardSignInDependencies, state: ProviderState): Promise<void> {
+  const { ui } = dependencies;
+  const [provider = "", accountId] = state.id.split("@");
+  const account = dependencies.account(state.id);
+  const unreadable = await dependencies.unreadableLogin?.(provider as UsageProviderId);
+  if (unreadable) {
+    ui.info(unreadable);
+    return;
+  }
+  if (accountId !== undefined && account && !await dependencies.folderExists(account.path)) {
+    ui.info(`The folder of this login is gone: ${account.path}. If it moved, add it again from its new place with UsageAI: Add Account….`);
+    return;
+  }
+  const launch = (dependencies.canRunLoginInTerminal?.() ?? true) && (accountId === undefined || account)
+    ? await dependencies.findSignIn(provider as UsageProviderId)
+    : undefined;
+  if (!launch) {
+    await ui.copy(state.signInCommand);
+    ui.info(`Run this in a terminal on this computer (copied): ${state.signInCommand}`);
+    return;
+  }
+  const email = provider === "claude" ? loginEmail(account?.identity.email) : undefined;
+  ui.runLogin({
+    name: `UsageAI: ${state.displayName} sign-in`,
+    // Only an extra account names its folder; the main login drops an inherited one. `gh` refuses to
+    // sign in while a token variable is set, and UsageAI asks it for its saved login without them.
+    environment: isAccountProviderId(provider)
+      ? { [configDirectoryVariable(provider)]: accountId === undefined || !account ? null : account.path }
+      : provider === "copilot" ? { GH_TOKEN: null, GITHUB_TOKEN: null } : {},
+    executable: launch.executable,
+    args: [...launch.args, ...(email ? ["--email", email] : [])],
+    onClosed: dependencies.refresh,
+  });
 }
 
 export interface SignBackInDependencies {
@@ -59,8 +126,8 @@ export async function offerSignBackIn(
 }
 
 /**
- * Opens the folder's own CLI in a terminal: Claude Code interactively, where `/login` switches the
- * person, and `codex login` for Codex. The main login's terminal drops an inherited
+ * Runs the folder's own sign-in in a terminal: `claude auth login --claudeai`, with the previous
+ * person's email for the login page to fill in, or `codex login`. The main login's terminal drops an inherited
  * `CLAUDE_CONFIG_DIR` / `CODEX_HOME`; another account's gets its folder. Without a terminal on
  * this computer, or without the CLI, the command is copied instead.
  */
@@ -70,24 +137,22 @@ export async function signBackIn(dependencies: SignBackInDependencies, change: A
   const variable = configDirectoryVariable(account.provider);
   const isMain = account.source === "default";
   const who = change.previous ?? "the account it had before";
-  const hint = account.provider === "claude"
-    ? `In the terminal, type /login and sign in to ${who}.`
-    : `Sign in to ${who} in the browser.`;
+  const hint = `Sign in to ${who} in the browser.`;
+  const email = account.provider === "claude" ? loginEmail(change.previous) : undefined;
   const launch = (dependencies.canRunLoginInTerminal?.() ?? true) ? await dependencies.findLogin(account.provider) : undefined;
   if (launch) {
     ui.runLogin({
       name: `UsageAI: ${dependencies.providerName(account.provider)} sign-in`,
       environment: { [variable]: isMain ? null : account.path },
       executable: launch.executable,
-      args: [...launch.args, ...(account.provider === "codex" ? ["login"] : [])],
+      args: [...launch.args, ...loginArguments(account.provider), ...(email ? ["--email", email] : [])],
     });
     ui.info(hint);
     return;
   }
-  const command = account.provider === "codex" ? "codex login" : "claude";
   const line = isMain
     ? mainSignInCommand(account.provider, dependencies.environment?.() ?? process.env)
-    : commandWithEnvironment(variable, account.path, command);
+    : commandWithEnvironment(variable, account.path, loginCommand(account.provider));
   await ui.copy(line);
   ui.info(`Run this in a terminal on this computer (copied): ${line} — ${hint}`);
 }

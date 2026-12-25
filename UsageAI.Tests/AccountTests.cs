@@ -246,11 +246,11 @@ internal static class AccountTests
             Equal(40, AccountDiscovery.Slug(new string('a', 60)).Length);
             Equal(string.Empty, AccountDiscovery.Slug("!!!"));
             Equal("$env:CODEX_HOME='C:\\it''s'; codex login", AccountCommands.SignIn("codex", "C:\\it's"));
-            Equal("$env:CLAUDE_CONFIG_DIR='C:\\x'; claude", AccountCommands.SignIn("claude", "C:\\x"));
+            Equal("$env:CLAUDE_CONFIG_DIR='C:\\x'; claude auth login --claudeai", AccountCommands.SignIn("claude", "C:\\x"));
             // PowerShell also ends a single-quoted string at the typographic quotes, which a folder
             // name may hold: each is doubled, so the name cannot close the string and run as code.
             Equal(
-                "$env:CLAUDE_CONFIG_DIR='C:\\.claude-a\u2019\u2019;calc;\u2018\u2018b\u201A\u201A\u201B\u201B'; claude",
+                "$env:CLAUDE_CONFIG_DIR='C:\\.claude-a\u2019\u2019;calc;\u2018\u2018b\u201A\u201A\u201B\u201B'; claude auth login --claudeai",
                 AccountCommands.SignIn("claude", "C:\\.claude-a\u2019;calc;\u2018b\u201A\u201B"));
         }
         finally
@@ -502,9 +502,9 @@ internal static class AccountTests
             True(gone.Message.StartsWith("Claude login not found at", StringComparison.Ordinal));
             Equal("claude", new ClaudeCodeUsageClient().Id);
             // The variable is inherited here, so the main login's sign-in clears it first.
-            Equal("Remove-Item Env:CLAUDE_CONFIG_DIR -ErrorAction Ignore; claude", new ClaudeCodeUsageClient().SignInCommand);
+            Equal("Remove-Item Env:CLAUDE_CONFIG_DIR -ErrorAction Ignore; claude auth login --claudeai", new ClaudeCodeUsageClient().SignInCommand);
             Equal(
-                "Remove-Item Env:CLAUDE_CONFIG_DIR -ErrorAction Ignore; claude",
+                "Remove-Item Env:CLAUDE_CONFIG_DIR -ErrorAction Ignore; claude auth login --claudeai",
                 AccountCommands.SignInMain("claude", new System.Collections.Hashtable { ["CLAUDE_CONFIG_DIR"] = @"C:\elsewhere" }));
             Equal(
                 "Remove-Item Env:CODEX_HOME -ErrorAction Ignore; codex login",
@@ -741,6 +741,221 @@ internal static class AccountTests
         }
     }
 
+    public static async Task TestSignInTerminalAsync()
+    {
+        // Only a plain address reaches the command line; anything else is left for the person to type.
+        Equal("me@example.com", LoginTerminal.EmailOf("me@example.com"));
+        Equal("me+team@example.com", LoginTerminal.EmailOf("me+team@example.com (Acme & Co)"));
+        foreach (var other in new[] { null, "", "Acme", "another account", "--console@example.com", "me@example.com&calc", "me\"@example.com", "%PATH%@example.com" })
+        {
+            Equal(null, LoginTerminal.EmailOf(other));
+        }
+
+        var root = NewDirectory("terminal & login");
+        var environment = SaveEnvironment("CLAUDE_PATH", "CLAUDE_CONFIG_DIR", "PATH", "ANTIGRAVITY_CLI_PATH", "COPILOT_GH_HOST", "GH_HOST");
+        var original = LoginTerminal.Opener;
+        try
+        {
+            Environment.SetEnvironmentVariable("CLAUDE_PATH", Environment.ProcessPath);
+            Environment.SetEnvironmentVariable("CLAUDE_CONFIG_DIR", Path.Combine(root, "inherited"));
+            var opened = new List<ProcessStartInfo>();
+            var closed = new TaskCompletionSource();
+            LoginTerminal.Opener = startInfo =>
+            {
+                opened.Add(startInfo);
+                return closed.Task;
+            };
+
+            // An account's terminal gets its folder; the main login's gets no variable, not even an
+            // inherited one. Both are visible windows that stay open when the sign-in fails.
+            var work = Login(root, ".claude-work", ".credentials.json");
+            Equal(closed.Task, LoginTerminal.Open("claude", work, "me@example.com (Acme)"));
+            Equal(work, opened[0].Environment["CLAUDE_CONFIG_DIR"]);
+            Equal(Path.Combine(Environment.SystemDirectory, "cmd.exe"), opened[0].FileName);
+            Equal(
+                $"/d /v:off /s /c \"\"{Environment.ProcessPath}\" \"auth\" \"login\" \"--claudeai\" \"--email\" \"me@example.com\" || pause\"",
+                opened[0].Arguments);
+            False(opened[0].CreateNoWindow || opened[0].RedirectStandardInput || opened[0].RedirectStandardOutput || opened[0].RedirectStandardError);
+            NotNull(LoginTerminal.Open("claude", null, null));
+            False(opened[1].Environment.ContainsKey("CLAUDE_CONFIG_DIR"));
+            False(opened[1].Arguments.Contains("--email", StringComparison.Ordinal));
+
+            // A path cmd would expand is refused rather than quoted wrongly.
+            Equal(null, LoginTerminal.InTerminal(new ProcessStartInfo(@"C:\%TEMP%\claude.exe")));
+
+            // cmd really runs that line: quoted parts arrive whole, and the login lands in the folder.
+            var signedIn = Path.Combine(root, "new & (login)");
+            Directory.CreateDirectory(signedIn);
+            var fake = new ProcessStartInfo(Environment.ProcessPath!) { UseShellExecute = false };
+            ProcessSecurity.ApplyMinimalEnvironment(fake);
+            fake.Environment["CLAUDE_CONFIG_DIR"] = signedIn;
+            fake.ArgumentList.Add("usageai-fake-login");
+            fake.ArgumentList.Add("a & exit 7");
+            var line = LoginTerminal.InTerminal(fake)!;
+            line.CreateNoWindow = true;
+            using (var process = Process.Start(line)!)
+            {
+                True(process.WaitForExit(30_000));
+                Equal(0, process.ExitCode);
+            }
+
+            True(File.Exists(Path.Combine(signedIn, ".credentials.json")));
+
+            // Settings: Open terminal starts it; without a window it shows the whole command instead.
+            var settings = new AppSettings { IsEphemeral = true, AccountsInitialized = true };
+            var manager = new AccountManager(settings, root, providerId => Path.Combine(root, "." + providerId), account => new StubClient(account.UnitKey));
+            var workKey = manager.AddFolder("claude", work, AccountSource.Added, "Work").UnitKey!;
+            using (var dialog = new SettingsForm(
+                       settings,
+                       new[] { ("codex", "Codex"), ("claude", "Claude Code") },
+                       _ => Task.FromResult(new UpdateCheckResult(true, null)),
+                       _ => Task.CompletedTask,
+                       dpiOverride: 96,
+                       readStartup: static () => new StartupState(StartupStatus.NotRegistered, null),
+                       writeStartup: _ => { },
+                       accounts: new SettingsAccountActions(null, manager)))
+            {
+                dialog.Show();
+                Application.DoEvents();
+                var prompts = new List<SettingsPrompt>();
+                dialog.Confirm = prompt =>
+                {
+                    prompts.Add(prompt);
+                    return prompt.AcceptText == "Open terminal";
+                };
+                opened.Clear();
+                dialog.ReauthenticateAccount(workKey, "me@example.com");
+                Application.DoEvents();
+                Equal(1, prompts.Count);
+                Equal(work, opened.Single().Environment["CLAUDE_CONFIG_DIR"]);
+
+                LoginTerminal.Opener = _ => null;
+                prompts.Clear();
+                dialog.ReauthenticateAccount(workKey, "me@example.com");
+                Application.DoEvents();
+                Equal("Open terminal|Copy command", string.Join('|', prompts.Select(prompt => prompt.AcceptText)));
+                True(prompts[1].Body.Contains("; claude auth login --claudeai", StringComparison.Ordinal));
+            }
+
+            // Once the terminal closes, the account is read again.
+            var client = new StubClient("claude");
+            using var context = new UsageApplicationContext(
+                new IUsageClient[] { client },
+                new AppSettings { IsEphemeral = true, AccountsInitialized = true },
+                showTrayIcon: false,
+                accounts: manager);
+            var service = Field<UsageRefreshService>(context, "_service");
+            var refresh = context.RefreshAfterSignInAsync("claude", closed.Task);
+            Application.DoEvents();
+            Equal(null, service.LastRefreshed);
+            closed.SetResult();
+            for (var attempt = 0; attempt < 250 && (!refresh.IsCompleted || service.IsRefreshing || service.Statuses.All(status => status.Snapshot is null)); attempt++)
+            {
+                // The answer is posted to this thread, so it is pumped rather than awaited.
+                Application.DoEvents();
+                Thread.Sleep(20);
+            }
+
+            NotNull(service.Statuses.Single(status => status.ProviderId == "claude").Snapshot);
+
+            // The dashboard's Sign in does the same for each card, in that card's own folder.
+            opened.Clear();
+            LoginTerminal.Opener = startInfo =>
+            {
+                opened.Add(startInfo);
+                return new TaskCompletionSource().Task;
+            };
+            ProviderStatus SignedOut(string key) => new(key, "Card", null, "Not signed in.", false, SignInCommand: "the command");
+            using (var accountContext = new UsageApplicationContext(
+                       new IUsageClient[] { new StubClient("claude") }, settings, showTrayIcon: false, accounts: manager))
+            {
+                var signIn = Field<UsagePopupForm>(accountContext, "_popup").SignIn!;
+                NotNull(signIn(SignedOut(workKey)));
+                Equal(work, opened[0].Environment["CLAUDE_CONFIG_DIR"]);
+                NotNull(signIn(SignedOut("claude")));
+                False(opened[1].Environment.ContainsKey("CLAUDE_CONFIG_DIR"));
+                // An account that is gone is never signed in as the main login.
+                Equal(null, signIn(SignedOut("claude@ffffffff")));
+                Equal(2, opened.Count);
+
+                // A moved folder is pointed at Locate, here and in Settings: the CLI would create it
+                // again beside the one it moved to.
+                Directory.Move(work, work + "-moved");
+                True(signIn(SignedOut(workKey))!.Contains("Locate", StringComparison.Ordinal));
+                using var dialog = new SettingsForm(
+                    settings,
+                    new[] { ("codex", "Codex"), ("claude", "Claude Code") },
+                    _ => Task.FromResult(new UpdateCheckResult(true, null)),
+                    _ => Task.CompletedTask,
+                    dpiOverride: 96,
+                    readStartup: static () => new StartupState(StartupStatus.NotRegistered, null),
+                    writeStartup: _ => { },
+                    accounts: new SettingsAccountActions(null, manager));
+                dialog.Show();
+                Application.DoEvents();
+                var asked = new List<SettingsPrompt>();
+                dialog.Confirm = prompt =>
+                {
+                    asked.Add(prompt);
+                    return true;
+                };
+                dialog.ReauthenticateAccount(workKey, null);
+                Application.DoEvents();
+                True(asked.Single().Body.Contains("Locate", StringComparison.Ordinal));
+                Equal(2, opened.Count);
+                False(Directory.Exists(work));
+            }
+
+            using (var preview = new UsageApplicationContext(
+                       new IUsageClient[] { new PreviewUsageClient(SignedOut("claude"), new PreviewTrayStages(new AppSettings { IsEphemeral = true }), TimeSpan.Zero) },
+                       new AppSettings { IsEphemeral = true },
+                       showTrayIcon: false))
+            {
+                Equal(null, preview.SignInFromDashboard(SignedOut("claude")));
+                Equal(2, opened.Count);
+            }
+
+            // Copilot's npm install runs through Node and keeps an enterprise host. agy has a login
+            // command since 1.5.28; an older one opens plain, and an unreadable version is current.
+            var npm = Path.Combine(root, "npm");
+            var script = Path.Combine(npm, "node_modules", "@github", "copilot", "npm-loader.js");
+            Directory.CreateDirectory(Path.GetDirectoryName(script)!);
+            foreach (var file in new[] { script, Path.Combine(npm, "copilot.cmd"), Path.Combine(npm, "node.exe"), Path.Combine(npm, "agy.exe") })
+            {
+                File.WriteAllText(file, string.Empty);
+            }
+
+            Environment.SetEnvironmentVariable("PATH", npm);
+            Environment.SetEnvironmentVariable("ANTIGRAVITY_CLI_PATH", Path.Combine(npm, "agy.exe"));
+            Environment.SetEnvironmentVariable("COPILOT_GH_HOST", "octocorp.ghe.com");
+            Environment.SetEnvironmentVariable("GH_HOST", "example.ghe.com");
+            var copilot = GitHubCopilotUsageClient.CreateLoginStartInfo()!;
+            Equal("octocorp.ghe.com", copilot.Environment["COPILOT_GH_HOST"]);
+            Equal("example.ghe.com", copilot.Environment["GH_HOST"]);
+            Equal(Path.Combine(npm, "node.exe"), copilot.FileName);
+            Equal($"{script}|login", string.Join('|', copilot.ArgumentList));
+            NotNull(LoginTerminal.Open("copilot", null, null));
+            NotNull(LoginTerminal.Open("gemini", null, null));
+            True(opened[^1].Arguments.EndsWith("agy.exe\" \"login\" || pause\"", StringComparison.Ordinal));
+            True(new[] { "1.5.28", "1.6.3\n", "2.0.0", "", null }.All(AgyUsageProbe.HasLoginCommand));
+            var older = Path.Combine(npm, "older.cmd");
+            File.WriteAllText(older, "@echo off\r\nif \"%~1\"==\"--version\" echo 1.5.27\r\n");
+            Equal("1.5.27", AgyUsageProbe.ReadVersion(older)?.Trim());
+            Equal(null, AgyUsageProbe.ReadVersion(Path.Combine(npm, "missing.exe")));
+            False(AgyUsageProbe.HasLoginCommand("1.5.27\r\n") || AgyUsageProbe.HasLoginCommand("0.9.9"));
+            File.WriteAllText(Path.Combine(npm, "copilot.exe"), string.Empty);
+            Equal(Path.Combine(npm, "copilot.exe"), GitHubCopilotUsageClient.CreateLoginStartInfo()!.FileName);
+            Equal(null, LoginTerminal.Open("unknown", null, null));
+            await Task.CompletedTask;
+        }
+        finally
+        {
+            LoginTerminal.Opener = original;
+            RestoreEnvironment(environment);
+            TryDelete(root);
+        }
+    }
+
     public static async Task TestAccountSettingsAndBannerAsync()
     {
         var profile = NewDirectory("ui");
@@ -836,7 +1051,8 @@ internal static class AccountTests
             dialog.ReauthenticateAccount("claude", "me@example.com");
             Application.DoEvents();
             True(Field<Label>(dialog, "_accountDetails").Text.Contains("Standard folder", StringComparison.Ordinal));
-            True(asked!.Body.Contains("type /login and sign in to me@example.com", StringComparison.Ordinal));
+            True(asked!.Body.Contains("Sign in to me@example.com", StringComparison.Ordinal));
+            Equal("Open terminal", asked.AcceptText);
             asked = null;
             dialog.ReauthenticateAccount("claude@ffffffff", "me@example.com");
             Application.DoEvents();

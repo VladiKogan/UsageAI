@@ -397,6 +397,13 @@ internal sealed class UsagePopupForm : Form
     /// <summary>A stale provider's Retry: refresh that provider alone.</summary>
     public event EventHandler<ProviderCardActionEventArgs>? ProviderRefreshRequested;
 
+    /// <summary>
+    /// Opens a provider's sign-in in a terminal and returns the line to show; the command is copied
+    /// when it returns null, or when nothing is set, as in a preview.
+    /// </summary>
+    [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
+    public Func<ProviderStatus, string?>? SignIn { get; set; }
+
     /// <summary>A tile or a dashboard provider was dragged, or moved with Alt and an arrow key, to a new place.</summary>
     public event EventHandler<CardReorderEventArgs>? ReorderRequested;
 
@@ -951,8 +958,17 @@ internal sealed class UsagePopupForm : Form
     {
         switch (eventArgs.Action)
         {
-            case ProviderCardAction.CopyCommand when eventArgs.Status.SignInCommand is { Length: > 0 } command:
-                TryCopy(command);
+            case ProviderCardAction.SignIn when eventArgs.Status.SignInCommand is { Length: > 0 } command:
+                if (SignIn?.Invoke(eventArgs.Status) is { } shown)
+                {
+                    _updatedLabel.Text = shown;
+                }
+                else
+                {
+                    // No CLI found or no terminal opened: the command to run by hand.
+                    TryCopy(command);
+                }
+
                 break;
             case ProviderCardAction.OpenAccount when eventArgs.Status.AccountUrl is { } url:
                 TryOpen(url);
@@ -1081,12 +1097,12 @@ internal sealed class UsagePopupForm : Form
         try
         {
             Clipboard.SetText(value);
-            _updatedLabel.Text = $"Copied \"{value}\"";
+            _updatedLabel.Text = $"No terminal opened. Copied \"{value}\"";
         }
         catch (System.Runtime.InteropServices.ExternalException)
         {
-            // Another process owns the clipboard; the command is still shown on the card.
-            _updatedLabel.Text = "The clipboard was busy; copy the command from the card.";
+            // Another process owns the clipboard; Sign in can be pressed again.
+            _updatedLabel.Text = "The clipboard was busy; try Sign in again.";
         }
     }
 

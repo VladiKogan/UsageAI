@@ -225,6 +225,17 @@ export async function findExecutable(names: readonly string[]): Promise<string |
   return undefined;
 }
 
+/** Windows PowerShell from the system folder, or the one on the PATH when it is not there. */
+export async function findWindowsPowerShell(): Promise<string> {
+  const preferred = path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+  try {
+    await access(preferred);
+    return preferred;
+  } catch {
+    return await findExecutable(["powershell.exe"]) ?? preferred;
+  }
+}
+
 export function spawnSecure(
   executable: string,
   args: readonly string[],

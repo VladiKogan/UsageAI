@@ -8,6 +8,7 @@ import { clampPercent, type UsageClient, type UsageMetric, type UsageSnapshot } 
 import {
   collectProcessOutput,
   findExecutable,
+  findWindowsPowerShell,
   normalizeToken,
   parseRetryAfter,
   readBoundedText,
@@ -121,7 +122,7 @@ export interface AntigravityProbeDependencies {
 export class GeminiUsageClient implements UsageClient {
   public readonly id = "gemini";
   public readonly displayName = "Google Gemini";
-  public readonly signInCommand = "agy";
+  public readonly signInCommand = "agy login";
   public readonly accountUrl = "https://aistudio.google.com/";
   private refreshedCredentials: GeminiCredentials | undefined;
   private agyRetryAfter = 0;
@@ -829,7 +830,7 @@ async function hasAgyCli(): Promise<boolean> {
   return (await findAgyExecutable()) !== undefined;
 }
 
-async function findAgyExecutable(): Promise<string | undefined> {
+export async function findAgyExecutable(): Promise<string | undefined> {
   const configured = process.env.ANTIGRAVITY_CLI_PATH?.trim().replace(/^"|"$/g, "");
   if (configured && path.isAbsolute(configured)) {
     try {
@@ -870,6 +871,37 @@ async function findAgyExecutable(): Promise<string | undefined> {
     }
   }
   return undefined;
+}
+
+/**
+ * The official login, `agy login`, which signs in through the browser and exits; nothing when agy is
+ * not installed. A version before it (1.5.28) opens plain, since its terminal UI asks for the
+ * sign-in. The version is asked only when the user presses Sign in, never on a refresh.
+ */
+export async function findAgyLogin(
+  readVersion: (executable: string) => Promise<string | undefined> = readAgyVersion,
+): Promise<{ readonly executable: string; readonly args: readonly string[] } | undefined> {
+  const executable = await findAgyExecutable();
+  return executable ? { executable, args: hasLoginCommand(await readVersion(executable)) ? ["login"] : [] } : undefined;
+}
+
+/** False only for a version known to be older; one that cannot be read counts as current. */
+export function hasLoginCommand(version: string | undefined): boolean {
+  const parts = /^(\d+)\.(\d+)\.(\d+)/.exec(version?.trim() ?? "")?.slice(1).map(Number);
+  if (!parts) {
+    return true;
+  }
+  const [major = 0, minor = 0, patch = 0] = parts;
+  return major !== 1 ? major > 1 : minor !== 5 ? minor > 5 : patch >= 28;
+}
+
+async function readAgyVersion(executable: string): Promise<string | undefined> {
+  try {
+    const result = await collectProcessOutput(spawnSecure(executable, ["--version"], [], { ...agyOwnedEnvironment }), 3_000, 256);
+    return result.exitCode === 0 ? result.stdout : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 export function agyExecutableCandidates(): readonly string[] {
@@ -1124,16 +1156,8 @@ export function mergeQuotaSummary(
 
 async function detectAntigravityProcesses(): Promise<AntigravityProcess[]> {
   if (process.platform === "win32") {
-    const systemRoot = process.env.SystemRoot ?? "C:\\Windows";
-    const preferred = path.join(systemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
-    let powershell = preferred;
-    try {
-      await access(preferred);
-    } catch {
-      powershell = await findExecutable(["powershell.exe"]) ?? preferred;
-    }
     const result = await collectProcessOutput(
-      spawnSecure(powershell, ["-NoProfile", "-NonInteractive", "-Command", antigravityProcessQuery]),
+      spawnSecure(await findWindowsPowerShell(), ["-NoProfile", "-NonInteractive", "-Command", antigravityProcessQuery]),
       3_000,
       262_144,
     );

@@ -22,6 +22,7 @@ import {
 } from "../src/providers/claude";
 import { CodexUsageClient, jwtExpiryMs, parseCodexHttpSnapshot, readCodexHttpCredentials } from "../src/providers/codex";
 import { userHome } from "../src/security";
+import { copilotStoreAccounts, parseCredentialLines, readCopilotStore } from "../src/copilot-store";
 import { addTokensFromValue, CopilotUsageClient, hostFromKey, namesUnreadableHost, subscriptionEndedMessage, userEndpointFor } from "../src/providers/copilot";
 import {
   agyHubArguments,
@@ -553,6 +554,60 @@ test("Copilot sends each token only to its own GitHub and names an ended subscri
     await assert.rejects(new CopilotUsageClient(() => false).getUsage(), (error: unknown) =>
       error instanceof UsageProviderError && error.message === subscriptionEndedMessage);
     assert.equal(calls, 1);
+  } finally {
+    mock.restoreAll();
+    restoreEnvironment("COPILOT_GITHUB_TOKEN", oldToken);
+  }
+});
+
+test("Copilot reads the login its CLI saved in the credential store, by its exact name", async () => {
+  const config = {
+    lastLoggedInUser: { host: "https://octocorp.ghe.com", login: "dev" },
+    loggedInUsers: [{ host: "https://github.com", login: "dev" }, { host: "https://octocorp.ghe.com", login: "dev" }, { host: "https://github.com", login: "a\nb" }, { host: "*" }],
+  };
+  // The last sign-in first, once each, and never a name that could reach another entry.
+  const accounts = ["https://octocorp.ghe.com:dev", "https://github.com:dev"];
+  assert.deepEqual(copilotStoreAccounts(config), accounts);
+  assert.deepEqual(copilotStoreAccounts("none"), []);
+  const base64 = (text: string, encoding: BufferEncoding) => Buffer.from(text, encoding).toString("base64");
+  assert.deepEqual(parseCredentialLines([...accounts, "third"], `${base64("first", "utf8")}\r\n\r\n${base64("third", "utf16le")}\r\n`), [
+    { account: accounts[0], token: "first" }, { account: "third", token: "third" },
+  ]);
+  // The system's own store answers nothing for a login that was never saved, rather than failing.
+  assert.deepEqual(await readCopilotStore(["https://github.com:usageai-no-such-login"]), []);
+  assert.deepEqual(await readCopilotStore([]), []);
+
+  const oldToken = process.env.COPILOT_GITHUB_TOKEN;
+  try {
+    delete process.env.COPILOT_GITHUB_TOKEN;
+    mock.method(security, "readBoundedText", (async (file) => {
+      if (path.basename(String(file)) !== "config.json") throw new Error("missing");
+      // The CLI heads the file with comments.
+      return `// Managed by the CLI.\n${JSON.stringify(config)}`;
+    }) as typeof security.readBoundedText);
+    const sent: string[] = [];
+    let status = 200;
+    mock.method(security, "requestJson", (async (url, options) => {
+      sent.push(`${new URL(String(url)).host} ${options.headers?.Authorization}`);
+      return { status, headers: {}, data: { login: "dev", quota_snapshots: { chat: { entitlement: 10, remaining: 5, percent_remaining: 50 } } } };
+    }) as typeof security.requestJson);
+    const reads: string[][] = [];
+    const client = new CopilotUsageClient(() => false, async (names) => {
+      reads.push([...names]);
+      return [{ account: accounts[0]!, token: `ghe-${reads.length}` }, { account: "https://ghes:dev", token: "single-label" }];
+    });
+    await client.getUsage();
+    await client.getUsage();
+    // Each token goes to its own host, and the store is asked once while it works.
+    assert.deepEqual(sent, ["api.octocorp.ghe.com Bearer ghe-1", "api.octocorp.ghe.com Bearer ghe-1"]);
+    assert.deepEqual(reads, [accounts]);
+    // A refused login is looked up again, so signing in again under the same name is found.
+    status = 401;
+    await assert.rejects(client.getUsage());
+    status = 200;
+    await client.getUsage();
+    assert.equal(reads.length, 2);
+    assert.equal(sent.at(-1), "api.octocorp.ghe.com Bearer ghe-2");
   } finally {
     mock.restoreAll();
     restoreEnvironment("COPILOT_GITHUB_TOKEN", oldToken);

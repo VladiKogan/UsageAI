@@ -1,7 +1,7 @@
 import { access } from "node:fs/promises";
 import * as path from "node:path";
 import * as readline from "node:readline";
-import { commandWithEnvironment, defaultLoginFolder, mainSignInCommand } from "../accounts";
+import { commandWithEnvironment, defaultLoginFolder, loginCommand, mainSignInCommand } from "../accounts";
 import { codexBundledPaths, findBundledExecutable, noExtensions, type ExtensionPathResolver } from "../bundled-cli";
 import { UsageProviderError } from "../errors";
 import { clampPercent, type UsageClient, type UsageMetric, type UsageSnapshot } from "../model";
@@ -59,7 +59,7 @@ export class CodexUsageClient implements UsageClient {
     private readonly account?: CodexAccount,
   ) {
     this.id = account ? `codex@${account.id}` : "codex";
-    this.signInCommand = account ? commandWithEnvironment("CODEX_HOME", account.home, "codex login") : mainSignInCommand("codex");
+    this.signInCommand = account ? commandWithEnvironment("CODEX_HOME", account.home, loginCommand("codex")) : mainSignInCommand("codex");
   }
 
   /**

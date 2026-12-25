@@ -468,6 +468,40 @@ test("concurrent refresh calls coalesce and disposal prevents later work", async
   assert.equal(attempts, 1);
 });
 
+test("a login that changed during a refresh is read by another one", async () => {
+  let attempts = 0;
+  let signedIn = false;
+  let release: (() => void) | undefined;
+  const service = new UsageRefreshService({
+    clients: [{
+      id: "fixture",
+      displayName: "Fixture",
+      signInCommand: "fixture login",
+      accountUrl: "https://example.com/fixture",
+      async getUsage() {
+        attempts += 1;
+        const read = signedIn;
+        if (attempts === 1) await new Promise<void>((resolve) => { release = resolve; });
+        if (!read) throw new Error("signed out");
+        return snapshot;
+      },
+    }],
+    enabledProviderIds: () => ["fixture"],
+    visibleIntervalMs: () => 60_000,
+    backgroundIntervalMs: () => 60_000,
+  });
+  const running = service.refresh(true);
+  signedIn = true;
+  const after = service.refreshAfterCurrent();
+  release?.();
+  await running;
+  await after;
+  assert.equal(attempts, 2);
+  assert.equal(service.getStates()[0]?.error, undefined);
+  assert.equal(service.getStates()[0]?.snapshot, snapshot);
+  service.dispose();
+});
+
 test("pace compares a window's use with the time it has run, and survives being inlined", () => {
   const now = Date.parse("2026-11-05T10:00:00Z");
   // A weekly window half over.

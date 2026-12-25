@@ -24,6 +24,9 @@ internal sealed class SettingsAccountActions
     /// </summary>
     public void OpenAddAccount(string? providerId = null, ProviderAccount? reauthenticate = null, IWin32Window? owner = null) =>
         _context?.OpenAddAccount(providerId, reauthenticate, owner);
+
+    /// <summary>Reads the account again once its sign-in terminal has closed.</summary>
+    public void RefreshAfterSignIn(string key, Task closed) => _ = _context?.RefreshAfterSignInAsync(key, closed);
 }
 
 /// <summary>Settings → Accounts: every Claude and Codex login, what to show, and the account actions.</summary>
@@ -570,6 +573,19 @@ internal sealed partial class SettingsForm
 
         var providerId = ProviderKey.ProviderOf(key);
         var account = _settings.FindAccount(key);
+        if (!ProviderKey.IsDefault(key) && account?.Path is { } saved && !Directory.Exists(saved))
+        {
+            // Signing in would create the folder again beside the one it moved to.
+            Confirm(new SettingsPrompt(
+                "Re-authenticate",
+                "This login's folder is gone",
+                $"{saved}\n\nIf it moved, use Locate… to point the account at it. If it was deleted, remove the account and add it again.",
+                "OK",
+                null,
+                PromptKind.Warning));
+            return;
+        }
+
         if (account is { Source: AccountSource.Created } && _accountActions is not null)
         {
             _accountActions.OpenAddAccount(providerId, account, this);
@@ -577,22 +593,38 @@ internal sealed partial class SettingsForm
             return;
         }
 
-        // A folder UsageAI did not create is the user's: the command signs it in where it is.
+        // A folder UsageAI did not create is the user's: a terminal signs it in where it is.
         var folder = account?.Path ?? AccountDiscovery.DefaultFolder(providerId);
-        var login = providerId == AccountDiscovery.CodexProviderId ? " login" : string.Empty;
+        var whom = signInAs is null ? string.Empty : $"\n\nSign in to {signInAs}.";
+        if (_accountActions is not null)
+        {
+            if (!Confirm(new SettingsPrompt(
+                    "Re-authenticate",
+                    $"Sign {AccountDiscovery.ProviderName(providerId)} in again",
+                    $"A terminal opens and runs {AccountCommands.LoginCommand(providerId)} for:\n\n{folder}\n\nFinish in the browser; UsageAI refreshes when the terminal closes.{whom}",
+                    "Open terminal",
+                    "Close")))
+            {
+                return;
+            }
+
+            if (LoginTerminal.Open(providerId, ProviderKey.IsDefault(key) ? null : folder, signInAs) is { } closed)
+            {
+                _accountActions.RefreshAfterSignIn(key, closed);
+                return;
+            }
+        }
+
+        // No CLI found, or no terminal opened: the command to run by hand.
+        var login = AccountCommands.LoginCommand(providerId)[providerId.Length..];
         var command = ProviderKey.IsDefault(key) ? AccountCommands.SignInMain(providerId)
             : account?.Command is { } own && _accountActions?.Manager.Terminal is { } terminal &&
               terminal.IsOnUserPath() && File.Exists(terminal.FilePath(own)) ? own + login
             : AccountCommands.SignIn(providerId, folder);
-        // Claude Code signs in to another account from inside its session.
-        var choose = providerId == AccountDiscovery.CodexProviderId ? string.Empty
-            : signInAs is null ? "\n\nTo change account, type /login in Claude Code."
-            : $"\n\nIn Claude Code, type /login and sign in to {signInAs}.";
-        var whom = signInAs is null ? string.Empty : $"\n\nSign in to {signInAs}.";
         if (Confirm(new SettingsPrompt(
                 "Re-authenticate",
                 $"Sign {AccountDiscovery.ProviderName(providerId)} in again in a terminal",
-                $"Run this in PowerShell, then refresh UsageAI:\n\n{command}{(choose.Length > 0 ? choose : whom)}",
+                $"Run this in PowerShell, then refresh UsageAI:\n\n{command}{whom}",
                 "Copy command",
                 "Close")))
         {

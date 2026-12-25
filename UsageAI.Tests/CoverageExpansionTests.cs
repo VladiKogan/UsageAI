@@ -3787,7 +3787,7 @@ internal static class CoverageExpansionTests
             DrawControl(compact);
 
             // The dashboard table carries every state at once: stale with its error, signed out
-            // with a copyable command, and still loading.
+            // with a Sign in button, and still loading.
             using var ledger = new UsageLedger(
                 new[] { stale, disconnected, loading },
                 MetricDisplayMode.All,
@@ -3805,7 +3805,7 @@ internal static class CoverageExpansionTests
             var actions = new List<ProviderCardAction>();
             ledger.ActionInvoked += (_, eventArgs) => actions.Add(eventArgs.Action);
             InvokeProtected(ledger, "OnGotFocus", EventArgs.Empty);
-            var copyIndex = ledger.Actions.ToList().FindIndex(action => action.Action == ProviderCardAction.CopyCommand);
+            var copyIndex = ledger.Actions.ToList().FindIndex(action => action.Action == ProviderCardAction.SignIn);
             True(copyIndex > 0);
             for (var step = 0; step < copyIndex; step++)
             {
@@ -3813,7 +3813,7 @@ internal static class CoverageExpansionTests
             }
 
             InvokeProtected(ledger, "OnKeyDown", new KeyEventArgs(Keys.Enter));
-            Equal(ProviderCardAction.CopyCommand, actions.Single());
+            Equal(ProviderCardAction.SignIn, actions.Single());
 
             var settings = new AppSettings
             {
@@ -4910,7 +4910,7 @@ internal static class CoverageExpansionTests
             {
                 var client = new ClaudeCodeUsageClient(http);
                 Equal("Claude Code", client.DisplayName);
-                Equal("claude", client.SignInCommand);
+                Equal("claude auth login --claudeai", client.SignInCommand);
                 var snapshot = await client.GetUsageAsync();
                 Equal("Claude Team", snapshot.Plan);
                 Equal(21, snapshot.Primary!.UsedPercent);
@@ -5035,7 +5035,7 @@ internal static class CoverageExpansionTests
             var copilot = new GitHubCopilotUsageClient(new HttpClient(new StubHttpHandler((_, _, _) =>
                 throw new InvalidOperationException("HTTP is not used by this test."))));
             Equal("GitHub Copilot", copilot.DisplayName);
-            Equal("copilot", copilot.SignInCommand);
+            Equal("copilot login", copilot.SignInCommand);
             SetPrivateField<string?>(copilot, "_workingToken", "token-two");
             var prioritized = InvokePrivate<IReadOnlyList<string>>(
                 copilot,
@@ -5193,7 +5193,7 @@ internal static class CoverageExpansionTests
             Environment.SetEnvironmentVariable("GEMINI_CONFIG_DIR", directory);
             Environment.SetEnvironmentVariable("GEMINI_CLIENT_ID", "test-client");
             Environment.SetEnvironmentVariable("GEMINI_CLIENT_SECRET", "test-secret");
-            Equal("agy", new GeminiUsageClient().SignInCommand);
+            Equal("agy login", new GeminiUsageClient().SignInCommand);
 
             var environmentCredentials = InvokePrivateStatic<object>(
                 typeof(GeminiUsageClient),
@@ -5896,12 +5896,12 @@ internal static class CoverageExpansionTests
             var actions = new List<ProviderCardAction>();
             table.ActionInvoked += (_, eventArgs) => actions.Add(eventArgs.Action);
             DrawControl(table);
-            var copy = table.Actions.Single(action => action.Action == ProviderCardAction.CopyCommand).Bounds;
+            var copy = table.Actions.Single(action => action.Action == ProviderCardAction.SignIn).Bounds;
             var inside = new MouseEventArgs(MouseButtons.None, 0, copy.Left + 1, copy.Top + 1, 0);
             InvokeProtected(table, "OnMouseMove", inside);
             DrawControl(table);
             InvokeProtected(table, "OnMouseClick", new MouseEventArgs(MouseButtons.Left, 1, copy.Left + 1, copy.Top + 1, 0));
-            Equal(ProviderCardAction.CopyCommand, actions.Single());
+            Equal(ProviderCardAction.SignIn, actions.Single());
             InvokeProtected(table, "OnMouseClick", new MouseEventArgs(MouseButtons.Right, 1, copy.Left + 1, copy.Top + 1, 0));
             InvokeProtected(table, "OnMouseClick", new MouseEventArgs(MouseButtons.Left, 1, 1, 1, 0));
             Equal(1, actions.Count);
@@ -7049,7 +7049,7 @@ internal static class CoverageExpansionTests
                 Width = scale[520],
             };
             DrawControl(actionTable);
-            var actionBounds = actionTable.Actions.Single(action => action.Action == ProviderCardAction.CopyCommand).Bounds;
+            var actionBounds = actionTable.Actions.Single(action => action.Action == ProviderCardAction.SignIn).Bounds;
             True(actionBounds.Width > 0 && actionBounds.Height > 0);
             True(actionTable.ClientRectangle.Contains(actionBounds));
 

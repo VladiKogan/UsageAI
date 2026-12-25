@@ -76,6 +76,8 @@ export interface DashboardViewOptions {
   readonly showEvenPaceLine?: () => unknown;
   /** A card was dropped before or after another; both are shown unit keys. */
   readonly moveCard?: (moved: string, target: string, after: boolean) => void | PromiseLike<void>;
+  /** Signs a card's provider in: a terminal running its login, else the command on the clipboard. */
+  readonly signIn?: (state: ProviderState) => void | PromiseLike<void>;
   /** The footer's star, report and review links, for the editor the dashboard runs in. */
   readonly projectLinks?: ProjectLinks;
 }
@@ -288,9 +290,8 @@ export class UsageDashboardViewProvider implements vscode.WebviewViewProvider, v
     if (!state) return;
     if (message.type === "openAccount") {
       await vscode.env.openExternal(vscode.Uri.parse(state.accountUrl));
-    } else if (message.type === "copySignIn") {
-      await vscode.env.clipboard.writeText(state.signInCommand);
-      void vscode.window.showInformationMessage(`Copied: ${state.signInCommand}`);
+    } else if (message.type === "signIn") {
+      await this.options.signIn?.(state);
     }
   }
 }
@@ -479,7 +480,7 @@ function dashboardHtml(reviewStore: string): string {
           if (!visibleMetrics.length) metrics.append(el('div', 'filtered-empty', 'No metered limits reported')); else for (const metric of visibleMetrics) metrics.append(renderMetric(metric, warning, critical, quota, payload.showEvenPaceLine !== false && !state.stale)); body.append(metrics);
           if (state.stale) { const details = []; const fetchedAt = localTime(state.snapshot.fetchedAt); const checkedAt = localTime(state.lastAttemptedAt); const retryAt = localTime(state.nextRefreshAt); if (fetchedAt) details.push('Last good ' + fetchedAt); if (checkedAt) details.push('Checked ' + checkedAt); if (retryAt) details.push('Retry at ' + retryAt); if (details.length) body.append(el('div', 'state-meta', details.join(' · '))); }
         }
-        if (state.error) { const error = el('div', 'error'); error.append(el('div', '', state.error)); const actions = el('div', 'actions'); actions.append(button('Copy sign-in', 'copySignIn', state.id), button('Refresh', 'refresh', state.id)); error.append(actions); body.append(error); }
+        if (state.error) { const error = el('div', 'error'); error.append(el('div', '', state.error)); const actions = el('div', 'actions'); actions.append(button('Sign in', 'signIn', state.id), button('Refresh', 'refresh', state.id)); error.append(actions); body.append(error); }
         else if (state.snapshot) { const actions = el('div', 'actions card-actions'); actions.append(button('Account', 'openAccount', state.id)); body.append(actions); }
         card.append(body); providers.append(card);
       }

@@ -622,8 +622,9 @@ internal static class AccountCommands
             : $"Remove-Item Env:{variable} -ErrorAction Ignore; {LoginCommand(providerId)}";
     }
 
-    private static string LoginCommand(string providerId) =>
-        providerId.Equals(AccountDiscovery.CodexProviderId, StringComparison.OrdinalIgnoreCase) ? "codex login" : "claude";
+    /// <summary>The whole sign-in: a bare <c>claude</c> opens a session, where <c>/login</c> is still to be typed.</summary>
+    internal static string LoginCommand(string providerId) =>
+        providerId.Equals(AccountDiscovery.CodexProviderId, StringComparison.OrdinalIgnoreCase) ? "codex login" : "claude auth login --claudeai";
 
     /// <summary>The line that makes the CLI in a terminal use <paramref name="folder"/>.</summary>
     public static string UseFolder(string providerId, string folder) =>

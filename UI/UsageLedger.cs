@@ -905,12 +905,12 @@ internal sealed class UsageLedger : Control
             new Rectangle(left, row.Top, Math.Max(1, Width - left), textHeight),
             TextFormatFlags.VerticalCenter | TextFormatFlags.WordBreak | TextFormatFlags.EndEllipsis);
 
-        if (!data.HasAction || data.Status?.SignInCommand is not { Length: > 0 } command)
+        if (!data.HasAction || data.Status?.SignInCommand is not { Length: > 0 })
         {
             return;
         }
 
-        var label = $"Copy  {command}";
+        const string label = "Sign in";
         var width = Math.Min(Width - left, TextRenderer.MeasureText(graphics, label, _fonts.Small).Width + scale[20]);
         var button = new Rectangle(left, row.Bottom - scale[34], width, scale[28]);
         var hovered = _actions.Count == _hoverIndex;
@@ -921,7 +921,7 @@ internal sealed class UsageLedger : Control
             Theme.Hairline,
             scale.Exact(6));
         Cell(graphics, label, _fonts.Small, Theme.Text, button, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
-        _actions.Add(new ActionTarget(button, ProviderCardAction.CopyCommand, data.Status));
+        _actions.Add(new ActionTarget(button, ProviderCardAction.SignIn, data.Status));
     }
 
     private void DrawLink(

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { createRequire } from "node:module";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -117,6 +117,10 @@ let remoteName: string | undefined;
 /** The editor the fake window says it is; a real one always names itself. */
 let appName: string | undefined;
 let uriScheme: string | undefined;
+let trusted = true;
+type FakeTerminal = { readonly options: Record<string, unknown>; show(): void };
+const terminals: FakeTerminal[] = [];
+const terminalListeners = new Set<(terminal: unknown) => void>();
 
 const vscodeStub = {
   StatusBarAlignment: { Left: 1 },
@@ -144,6 +148,15 @@ const vscodeStub = {
     clipboard: { async writeText(value: string) { clipboardWrites.push(value); } },
   },
   window: {
+    createTerminal(options: Record<string, unknown>): FakeTerminal {
+      const terminal = { options, show() {} };
+      terminals.push(terminal);
+      return terminal;
+    },
+    onDidCloseTerminal(listener: (terminal: unknown) => void) {
+      terminalListeners.add(listener);
+      return { dispose() { terminalListeners.delete(listener); } };
+    },
     createStatusBarItem(_alignment: number, priority: number): FakeStatusBarItem {
       const item: FakeStatusBarItem = {
         priority,
@@ -159,7 +172,11 @@ const vscodeStub = {
       registeredDashboard = provider;
       return { dispose() {} };
     },
-    withProgress<T>(_options: unknown, task: () => T): T { return task(); },
+    withProgress<T>(_options: unknown, task: (progress: unknown, token: { isCancellationRequested: boolean }) => T): T {
+      return task(undefined, { isCancellationRequested: false });
+    },
+    // Accepts whatever the box starts with.
+    showInputBox(options: { readonly value?: string }) { return Promise.resolve(options.value ?? "team"); },
     showInformationMessage(message: string) { informationMessages.push(message); return Promise.resolve(undefined); },
     showWarningMessage(message: string) { informationMessages.push(message); return Promise.resolve(undefined); },
     showErrorMessage(message: string) { informationMessages.push(message); return Promise.resolve(undefined); },
@@ -171,6 +188,7 @@ const vscodeStub = {
     getExtension: (id: string) => installedExtensions.get(id),
   },
   workspace: {
+    get isTrusted() { return trusted; },
     getConfiguration: () => configuration,
     onDidChangeConfiguration(listener: typeof configurationListener) {
       configurationListener = listener;
@@ -431,11 +449,13 @@ test("dashboard wires visibility, safe messages, state posting, and CSP", async 
 
   const savedExpanded: string[][] = [];
   const changedModes: string[] = [];
+  const signedIn: string[] = [];
   const dashboard = new UsageDashboardViewProvider(service, () => 72, () => 90, {
     loadExpandedProviders: () => ["codex", "codex", "unknown", 42],
     saveExpandedProviders: (ids) => { savedExpanded.push([...ids]); },
     metricDisplayMode: () => "important",
     setMetricDisplayMode: (mode) => { changedModes.push(mode); },
+    signIn: (state) => { signedIn.push(state.id); },
   });
   dashboard.resolveWebviewView(view as never);
   assert.deepEqual(webview.options, { enableScripts: true, localResourceRoots: [] });
@@ -620,7 +640,8 @@ test("dashboard wires visibility, safe messages, state posting, and CSP", async 
   await messageHandler?.({ type: "refresh", providerId: "codex" });
   await messageHandler?.({ type: "settings" });
   await messageHandler?.({ type: "openAccount", providerId: "codex" });
-  await messageHandler?.({ type: "copySignIn", providerId: "codex" });
+  await messageHandler?.({ type: "signIn", providerId: "codex" });
+  await messageHandler?.({ type: "signIn", providerId: "claude" });
   await messageHandler?.({ type: "setProviderExpanded", providerId: "codex", expanded: false });
   await messageHandler?.({ type: "setProviderExpanded", providerId: "unknown", expanded: true });
   await messageHandler?.({ type: "setProviderExpanded", providerId: "claude", expanded: "yes" });
@@ -645,8 +666,10 @@ test("dashboard wires visibility, safe messages, state posting, and CSP", async 
     "https://github.com/VladiKogan/UsageAI",
     "https://open-vsx.org/extension/vladikogan/usageai/reviews",
   ]);
-  assert.deepEqual(clipboardWrites, ["codex login"]);
-  assert.deepEqual(informationMessages, ["Copied: codex login"]);
+  // Sign in goes to the host for a shown card only, and copies nothing by itself.
+  assert.deepEqual(signedIn, ["codex"]);
+  assert.match(webview.html, /button\('Sign in', 'signIn', state\.id\)/);
+  assert.deepEqual(clipboardWrites, []);
   assert.deepEqual(savedExpanded, [
     [],
     ["codex", "claude", "copilot", "gemini"],
@@ -830,6 +853,61 @@ test("activation helpers sanitize configuration and activation registers its sur
     ]);
     assert.match(issueLines[2] ?? "", /^\*\*OS:\*\* \S+ \S+ \(\w+\)$/);
     assert.equal(openedUris.length, 2);
+    // Sign in opens the login in the home folder, never in the open project, and reads the card again
+    // once that terminal closes. VS Code opens none in an untrusted folder, so the command is copied.
+    configurationValues.set("providers", ["codex", "claude", "copilot"]);
+    const previousCodex = process.env.CODEX_PATH;
+    process.env.CODEX_PATH = process.execPath;
+    const reread = mock.method(UsageRefreshService.prototype, "refreshAfterCurrent", async () => {});
+    try {
+      await dashboardMessage?.({ type: "signIn", providerId: "codex" });
+      assert.equal(terminals.length, 1);
+      assert.equal(terminals[0]?.options.cwd, emptyHome);
+      assert.deepEqual(terminals[0]?.options.env, { CODEX_HOME: null });
+      assert.match(String(terminals[0]?.options.shellPath), /cmd\.exe$|\/sh$/);
+      assert.ok(JSON.stringify(terminals[0]?.options.shellArgs).includes("login"));
+      for (const listener of [...terminalListeners]) listener({});
+      assert.equal(terminalListeners.size, 1);
+      for (const listener of [...terminalListeners]) listener(terminals[0]);
+      assert.equal(terminalListeners.size, 0);
+      for (let attempt = 0; attempt < 100 && reread.mock.callCount() === 0; attempt++) await new Promise((resolve) => setTimeout(resolve, 10));
+      assert.equal(reread.mock.callCount(), 1);
+      trusted = false;
+      clipboardWrites.length = 0;
+      await dashboardMessage?.({ type: "signIn", providerId: "codex" });
+      assert.equal(terminals.length, 1);
+      assert.match(clipboardWrites[0] ?? "", /codex login$/);
+      // Where the login the Copilot CLI saves can be read, the card offers it; elsewhere it says what works.
+      clipboardWrites.length = 0;
+      await dashboardMessage?.({ type: "signIn", providerId: "copilot" });
+      assert.equal(terminals.length, 1);
+      if (process.platform === "win32") assert.deepEqual(clipboardWrites, ["copilot login"]);
+      else assert.ok(clipboardWrites.length === 1 || informationMessages.some((message) => message.includes("Enable GitHub CLI Fallback")));
+      trusted = true;
+
+      // Add Account's login opens the same way, so a failure stays readable too; closing the terminal
+      // without a login ends the wait and leaves no empty folder behind.
+      quickPickAnswer = (items) => items.find((item) => item.label === "Codex" || item.label.startsWith("Sign in to another"));
+      const adding = registeredCommands.get("usageai.addAccount")?.();
+      for (let attempt = 0; attempt < 200 && terminals.length < 2; attempt++) await new Promise((resolve) => setTimeout(resolve, 10));
+      assert.equal(terminals.length, 2);
+      const folder = path.join(emptyHome, ".codex-team");
+      const login = terminals[1]?.options;
+      assert.deepEqual(login?.env, { CODEX_HOME: folder });
+      assert.equal(login?.cwd, emptyHome);
+      assert.equal(login?.shellPath, terminals[0]?.options.shellPath);
+      assert.match(JSON.stringify(login?.shellArgs), /login.* \|\| /);
+      assert.equal(existsSync(folder), true);
+      for (const listener of [...terminalListeners]) listener(terminals[1]);
+      assert.equal(await adding, "failed");
+      assert.equal(existsSync(folder), false);
+      assert.ok(informationMessages.includes("The Codex sign-in did not finish, so no account was added."));
+    } finally {
+      quickPickAnswer = undefined;
+      trusted = true;
+      if (previousCodex === undefined) delete process.env.CODEX_PATH;
+      else process.env.CODEX_PATH = previousCodex;
+    }
     configurationValues.set("providers", ["codex", "unknown"]);
     await registeredCommands.get("usageai.rescanAccounts")?.();
     assert.ok(informationMessages.includes("UsageAI found no new accounts."));
