@@ -398,6 +398,45 @@ internal static class AccountTests
             manager.Dismiss(manager.Notices[0]);
             Equal(0, manager.Notices.Count);
 
+            // Signed in to a third person, the banner still offers the first; signed back in to
+            // them, it goes and there is nothing to announce.
+            var me = new AccountIdentity("me@example.com", "org-me", null);
+            var team = new AccountIdentity("team@example.com", "org-team", "Acme");
+            var guest = new AccountIdentity("guest@example.com", "org-guest", null);
+            NotNull(manager.NotifyIdentityChanged("claude", "me@example.com", "team@example.com", me.Hash, team));
+            Equal(
+                @"The Claude login in %USERPROFILE%\.claude is now signed in to guest@example.com (was me@example.com).",
+                manager.NotifyIdentityChanged("claude", "team@example.com", "guest@example.com", team.Hash, guest));
+            Equal("me@example.com", manager.Notices.Single().Previous);
+            var noticeChanges = 0;
+            manager.NoticesChanged += (_, _) => noticeChanges++;
+            Equal(null, manager.NotifyIdentityChanged("claude", "guest@example.com", "me@example.com", guest.Hash, me));
+            Equal(0, manager.Notices.Count);
+            Equal(1, noticeChanges);
+
+            // Known only by their organisation before, they are recognised with their email too.
+            manager.NotifyIdentityChanged("claude", "Acme", "me@example.com", (team with { Email = null }).Hash, me);
+            Equal(null, manager.NotifyIdentityChanged("claude", "me@example.com", "team@example.com", me.Hash, team));
+
+            // Kept, the person who left is no longer waited for: going back is a switch like any other.
+            manager.NotifyIdentityChanged("claude", "me@example.com", "team@example.com", me.Hash, team);
+            manager.Dismiss(manager.Notices.Single());
+            NotNull(manager.NotifyIdentityChanged("claude", "team@example.com", "me@example.com", team.Hash, me));
+            manager.Dismiss(manager.Notices.Single());
+
+            // A stale profile makes the return arrive as a correction, which clears the banner too;
+            // one that only adds the email to the organisation it named does not.
+            manager.NotifyIdentityChanged("claude", "me@example.com", "team@example.com", me.Hash, team);
+            manager.IdentityCorrected("claude", team);
+            Equal(1, manager.Notices.Count);
+            manager.IdentityCorrected("claude", me with { Email = null });
+            Equal(0, manager.Notices.Count);
+            manager.NotifyIdentityChanged("claude", "me@example.com", "Acme", me.Hash, team with { Email = null });
+            manager.IdentityCorrected("claude", team);
+            Equal(1, manager.Notices.Count);
+            manager.IdentityCorrected("claude", me);
+            Equal(0, manager.Notices.Count);
+
             // Automatic scanning off: no listing after the first run.
             settings.FindAccountsAutomatically = false;
             False(manager.ScanIfDue(DateTimeOffset.UtcNow.AddDays(9)));
@@ -614,6 +653,8 @@ internal static class AccountTests
             Equal(teamKey, changes.Single().UnitKey);
             Equal("team@example.com (Acme)", changes.Single().Previous);
             Equal("other@example.com (Else)", changes.Single().Current);
+            Equal(teamHash, changes.Single().PreviousIdentity);
+            Equal(settings.FindAccount(teamKey)!.Identity, changes.Single().Identity!.Hash);
             NotNull(settings.FindAccount(teamKey)!.IdentitySinceUtc);
             // The reading that showed the switch is not recorded (the person may be a repeat); the next one is.
             False(service.History.Any(sample => sample.ProviderId == teamKey));
@@ -630,6 +671,7 @@ internal static class AccountTests
             File.WriteAllText(Path.Combine(folder, ".credentials.json"), "{ }");
             await service.RefreshAsync(force: true, anyWindowVisible: false);
             Equal(2, changes.Count);
+            Equal(teamHash, changes[1].Identity!.Hash);
             True(service.History.Any(sample => sample.ProviderId == teamKey && sample.UsedPercent == 60));
             False(service.History.Any(sample => sample.ProviderId == teamKey && sample.UsedPercent == 44));
             await service.RefreshAsync(force: true, anyWindowVisible: false);
@@ -801,7 +843,8 @@ internal static class AccountTests
 
             True(File.Exists(Path.Combine(signedIn, ".credentials.json")));
 
-            // Settings: Open terminal starts it; without a window it shows the whole command instead.
+            // Settings: Re-authenticate opens it at once, asking nothing; without a window it shows
+            // the whole command instead.
             var settings = new AppSettings { IsEphemeral = true, AccountsInitialized = true };
             var manager = new AccountManager(settings, root, providerId => Path.Combine(root, "." + providerId), account => new StubClient(account.UnitKey));
             var workKey = manager.AddFolder("claude", work, AccountSource.Added, "Work").UnitKey!;
@@ -821,20 +864,31 @@ internal static class AccountTests
                 dialog.Confirm = prompt =>
                 {
                     prompts.Add(prompt);
-                    return prompt.AcceptText == "Open terminal";
+                    return false;
                 };
                 opened.Clear();
+                LoginTerminal.Opener = startInfo =>
+                {
+                    opened.Add(startInfo);
+                    return closed.Task;
+                };
                 dialog.ReauthenticateAccount(workKey, "me@example.com");
                 Application.DoEvents();
-                Equal(1, prompts.Count);
+                Equal(0, prompts.Count);
                 Equal(work, opened.Single().Environment["CLAUDE_CONFIG_DIR"]);
 
-                LoginTerminal.Opener = _ => null;
-                prompts.Clear();
+                // A second click while that window is open starts no second login; another folder's does.
                 dialog.ReauthenticateAccount(workKey, "me@example.com");
                 Application.DoEvents();
-                Equal("Open terminal|Copy command", string.Join('|', prompts.Select(prompt => prompt.AcceptText)));
-                True(prompts[1].Body.Contains("; claude auth login --claudeai", StringComparison.Ordinal));
+                Equal(1, opened.Count);
+                NotNull(LoginTerminal.Open("claude", null, null));
+                Equal(2, opened.Count);
+
+                LoginTerminal.Opener = _ => null;
+                dialog.ReauthenticateAccount(workKey, "me@example.com");
+                Application.DoEvents();
+                Equal("Copy command", prompts.Single().AcceptText);
+                True(prompts[0].Body.Contains("; claude auth login --claudeai", StringComparison.Ordinal));
             }
 
             // Once the terminal closes, the account is read again.
@@ -860,12 +914,17 @@ internal static class AccountTests
 
             // The dashboard's Sign in does the same for each card, in that card's own folder.
             opened.Clear();
+            var windows = new List<TaskCompletionSource>();
             LoginTerminal.Opener = startInfo =>
             {
                 opened.Add(startInfo);
-                return new TaskCompletionSource().Task;
+                windows.Add(new TaskCompletionSource());
+                return windows[^1].Task;
             };
             ProviderStatus SignedOut(string key) => new(key, "Card", null, "Not signed in.", false, SignInCommand: "the command");
+            // What the context posts must land on this thread, as in the app: DoEvents leaves the
+            // thread-pool context behind here.
+            SynchronizationContext.SetSynchronizationContext(new WindowsFormsSynchronizationContext());
             using (var accountContext = new UsageApplicationContext(
                        new IUsageClient[] { new StubClient("claude") }, settings, showTrayIcon: false, accounts: manager))
             {
@@ -877,6 +936,36 @@ internal static class AccountTests
                 // An account that is gone is never signed in as the main login.
                 Equal(null, signIn(SignedOut("claude@ffffffff")));
                 Equal(2, opened.Count);
+
+                // The banner's Sign back in… opens it straight away, without Settings, and stays
+                // until the previous person is there again. That is read from the folder once the
+                // window closes, whatever comes of the usage request: here even a hidden account's.
+                windows[0].SetResult();
+                Application.DoEvents();
+                var workAccount = settings.FindAccount(workKey)!;
+                var me = new AccountIdentity("me@example.com", "org-0", "Personal");
+                var guest = new AccountIdentity("guest@example.com", "org-1", "Acme");
+                workAccount.Identity = guest.Hash;
+                manager.NotifyIdentityChanged(workKey, "me@example.com", "guest@example.com", me.Hash, guest);
+                accountContext.AnswerNotice(manager.Notices.Single(), primary: true);
+                Equal(3, opened.Count);
+                Equal(work, opened[2].Environment["CLAUDE_CONFIG_DIR"]);
+                True(opened[2].Arguments.Contains("\"--email\" \"me@example.com\"", StringComparison.Ordinal));
+                Equal(null, accountContext.OpenSettingsWindow);
+                Equal(1, manager.Notices.Count);
+                workAccount.Hidden = true;
+                File.WriteAllText(Path.Combine(work, ".claude.json"), ClaudeJson("me@example.com", "org-0", "Personal"));
+                windows[2].SetResult();
+                for (var attempt = 0; attempt < 250 && manager.Notices.Count > 0; attempt++)
+                {
+                    Application.DoEvents();
+                    Thread.Sleep(20);
+                }
+
+                Equal(0, manager.Notices.Count);
+                Equal(me.Hash, workAccount.Identity);
+                workAccount.Hidden = false;
+                opened.RemoveAt(2);
 
                 // A moved folder is pointed at Locate, here and in Settings: the CLI would create it
                 // again beside the one it moved to.
@@ -1046,13 +1135,14 @@ internal static class AccountTests
             True(asked!.DeclineIsDefault);
             NotNull(settings.FindAccount(labKey));
 
-            // The banner's Sign back in…: the account is selected and its sign-in names who to pick.
+            // The banner's Sign back in… with no terminal to open: the account is selected and its
+            // command names who to sign in to.
             asked = null;
             dialog.ReauthenticateAccount("claude", "me@example.com");
             Application.DoEvents();
             True(Field<Label>(dialog, "_accountDetails").Text.Contains("Standard folder", StringComparison.Ordinal));
             True(asked!.Body.Contains("Sign in to me@example.com", StringComparison.Ordinal));
-            Equal("Open terminal", asked.AcceptText);
+            Equal("Copy command", asked.AcceptText);
             asked = null;
             dialog.ReauthenticateAccount("claude@ffffffff", "me@example.com");
             Application.DoEvents();
@@ -1084,6 +1174,25 @@ internal static class AccountTests
             {
                 banner.DrawToBitmap(bitmap, new Rectangle(Point.Empty, bitmap.Size));
             }
+
+            // A longer message wraps and the window grows by what it needs; none of it is cut off.
+            var message = banner.Controls.OfType<Label>().Single();
+            var (shortBanner, shortWindow) = (banner.Height, popup.Height);
+            popup.SetNotices(new[]
+            {
+                new AccountNotice(
+                    AccountNoticeKind.IdentityChanged,
+                    "claude",
+                    @"The Claude login in %USERPROFILE%\.claude is now signed in to somebody.else@example.com (Example Organisation) (was me@example.com), the account Team already shows, so it is hidden.",
+                    "claude"),
+            });
+            Application.DoEvents();
+            True(banner.Height > shortBanner);
+            Equal(banner.Height - shortBanner, popup.Height - shortWindow);
+            False(message.AutoEllipsis);
+            True(message.Height >= message.GetPreferredSize(new Size(message.Width, 0)).Height);
+            True(message.Bottom <= buttons.Min(button => button.Top));
+            True(buttons.Max(button => button.Bottom) <= banner.Height);
 
             popup.SetNotices(Array.Empty<AccountNotice>());
             Equal(null, popup.ShownNotice);
@@ -1561,7 +1670,10 @@ internal static class AccountTests
 
             // Locating the folder elsewhere rewrites the command for the new path.
             var moved = Login(root, ".claude-moved", ".credentials.json");
+            manager.NotifyIdentityChanged(teamKey, "me@example.com", "team@example.com");
             var movedKey = manager.Locate(teamKey, moved).UnitKey!;
+            // A banner about the old folder goes with it.
+            False(manager.Notices.Any(notice => teamKey.Equals(notice.UnitKey, StringComparison.OrdinalIgnoreCase)));
             Equal("claude-lab", settings.FindAccount(movedKey)!.Command);
             True(File.ReadAllText(terminal.FilePath("claude-lab")).Contains(moved, StringComparison.Ordinal));
 
@@ -1871,13 +1983,21 @@ internal static class AccountTests
             True(settings.IsUnitVisible("claude"));
             Equal(null, teamAccount.DuplicateOf);
 
-            // Without a recorder the identity is only updated.
+            // Without a recorder the identity is only updated, as a found folder's is; a banner
+            // naming whoever left goes with it.
+            foreach (var notice in manager.Notices.ToArray())
+            {
+                manager.Dismiss(notice);
+            }
+
             manager.RecordIdentity = null;
+            manager.NotifyIdentityChanged(teamKey, "me@example.com", "work@example.com", new AccountIdentity("me@example.com", "org-0", null).Hash, new AccountIdentity("work@example.com", "org-1", "Acme"));
             File.WriteAllText(Path.Combine(team, ".claude.json"), ClaudeJson("me@example.com", "org-0", "x"));
             var before = teamAccount.IdentitySinceUtc;
             teamAccount.DuplicateOf = "Personal";
             manager.RecheckDuplicates();
             Equal("Personal", teamAccount.DuplicateOf);
+            Equal(0, manager.Notices.Count);
             Equal(null, main.DuplicateOf);
 
             // A repeat without a credential file is looked at through its profile, once a minute.
@@ -2014,8 +2134,11 @@ internal static class AccountTests
             using var service = new UsageRefreshService(new IUsageClient[] { primary, login }, settings);
             var changes = new List<AccountIdentityChangedEventArgs>();
             service.AccountIdentityChanged += (_, eventArgs) => changes.Add(eventArgs);
+            var corrections = new List<string>();
+            service.AccountIdentityCorrected += (_, eventArgs) => corrections.Add(eventArgs.UnitKey);
             await service.RefreshAsync(force: true, anyWindowVisible: false);
             Equal(0, changes.Count);
+            Equal(key, corrections.Single());
             Equal(corrected.Hash, settings.FindAccount(key)!.Identity);
             Equal(null, settings.FindAccount(key)!.Email);
             Equal(null, settings.FindAccount(key)!.IdentitySinceUtc);

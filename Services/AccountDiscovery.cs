@@ -26,8 +26,15 @@ internal sealed record AccountIdentity(string? Email, string? OrganizationId, st
     /// Such a change is a correction, never a switch of account.
     /// </summary>
     public bool Corrects(string? savedHash) =>
-        savedHash is not null && savedHash != Hash &&
-        (savedHash == StaleProfileHash ||
+        savedHash is not null && savedHash != Hash && (savedHash == StaleProfileHash || IsPerson(savedHash));
+
+    /// <summary>
+    /// Whether <paramref name="savedHash"/> names this person: this reading, or their organisation
+    /// from before their email was known.
+    /// </summary>
+    public bool IsPerson(string? savedHash) =>
+        savedHash is not null &&
+        (savedHash == Hash ||
          (!string.IsNullOrWhiteSpace(Email) && !string.IsNullOrWhiteSpace(OrganizationId) &&
           savedHash == HashOf(null, OrganizationId)));
 

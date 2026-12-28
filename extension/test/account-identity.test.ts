@@ -18,6 +18,7 @@ import {
   accountIdForPath,
   correctsRememberedIdentity,
   identityKey,
+  isRememberedPerson,
   loginEmail,
   readClaudeIdentity,
   rememberedIdentityKey,
@@ -249,7 +250,7 @@ test("a login folder signed in to someone else is noticed from its credential fi
     await service.checkForChanges();
     assert.equal(changes.length, 1);
 
-    // Signed back in to the previous person: both show again, and that is announced as well.
+    // Signed back in to the previous person: both show again, and there is nothing left to answer.
     now = 30_000;
     await writeClaudeProfile(mainProfile, personal);
     await touch(mainCredentials);
@@ -258,8 +259,9 @@ test("a login folder signed in to someone else is noticed from its credential fi
     assert.equal(changes.length, 2);
     assert.equal(
       changes[1]?.message,
-      `The Claude Code login in ~${path.sep}.claude is now signed in to me@example.com (was team@example.com (Example Team)).`,
+      `The Claude Code login in ~${path.sep}.claude is signed back in to me@example.com.`,
     );
+    assert.equal(changes[1]?.signedBack, true);
     assert.equal(changes[1]?.shownAs, undefined);
 
     // A folder first seen after the identities were recorded counts as the newest holder.
@@ -290,10 +292,66 @@ test("a login folder signed in to someone else is noticed from its credential fi
     assert.equal(await service.checkForChanges(), true);
     assert.equal(changes.length, 3);
     assert.equal(changes[2]?.account.unitKey, "claude");
+
+    // The wrong person again: the one to go back to is still the first.
+    const guest = { ...personal, email: "guest@example.com" };
+    now = 70_000;
+    await writeClaudeProfile(mainProfile, guest);
+    await touch(mainProfile);
+    await service.checkForChanges();
+    assert.equal(changes.length, 4);
+    assert.equal(changes[3]?.previous, personal.email);
+    assert.equal(changes[3]?.signedBack, undefined);
+
+    // Closing the earlier notice changes nothing: this one is still waiting.
+    service.acceptSwitch(changes[2]!);
+    now = 72_000;
+    await writeClaudeProfile(mainProfile, personal);
+    await touch(mainProfile);
+    await service.checkForChanges();
+    assert.equal(changes.pop()?.signedBack, true);
+    now = 74_000;
+    await writeClaudeProfile(mainProfile, guest);
+    await touch(mainProfile);
+    await service.checkForChanges();
+    assert.equal(changes.length, 5);
+
+    // Kept: going back is then a switch like any other.
+    service.acceptSwitch(changes.pop()!);
+    now = 80_000;
+    await writeClaudeProfile(mainProfile, personal);
+    await touch(mainProfile);
+    await service.checkForChanges();
+    assert.equal(changes.length, 5);
+    assert.equal(changes[4]?.signedBack, undefined);
+    assert.equal(changes[4]?.previous, "guest@example.com (me@example.com's Organization)");
+    service.acceptSwitch(changes[4]!);
+
+    // A folder found and never shown switches silently, so it is not waited for once it is shown.
+    now = 90_000;
+    await service.answer(accountIdForPath(later), "ignore");
+    await writeClaudeProfile(path.join(later, ".claude.json"), { email: "one@example.com", organizationId: "org-1" });
+    await touch(path.join(later, ".claude.json"));
+    await touch(path.join(later, ".credentials.json"));
+    await service.checkForChanges();
+    await service.answer(accountIdForPath(later), "show");
+    await writeClaudeProfile(path.join(later, ".claude.json"), { email: "two@example.com", organizationId: "org-2" });
+    await touch(path.join(later, ".credentials.json"));
+    await service.checkForChanges();
+    assert.equal(changes.length, 6);
+    assert.equal(changes[5]?.previous, "one@example.com");
     service.dispose();
   } finally {
     await rm(root, { recursive: true, force: true });
   }
+});
+
+test("a person remembered by organization alone is recognised once the email is known", () => {
+  assert.equal(isRememberedPerson(personal, key(personal)!), true);
+  assert.equal(isRememberedPerson(personal, "|org-me"), true);
+  assert.equal(isRememberedPerson(personal, "|org-team"), false);
+  // The stale profile's key names whoever left, never this person.
+  assert.equal(isRememberedPerson({ organizationId: "org-me", staleKey: key(team)! }, key(team)!), false);
 });
 
 test("the switch notice offers Sign Back In… and Keep, and signs in to the folder it names", async () => {
@@ -307,7 +365,7 @@ test("the switch notice offers Sign Back In… and Keep, and signs in to the fol
     account, current: "team@example.com", ...(previous ? { previous } : {}), message: `notice for ${account.label}`,
   });
   const calls: string[] = [];
-  const logins: Array<{ environment: Readonly<Record<string, string | null>>; executable: string; args: readonly string[] }> = [];
+  const logins: Array<{ environment: Readonly<Record<string, string | null>>; executable: string; args: readonly string[]; onClosed?: () => void }> = [];
   let choice: string | undefined = keepAction;
   let terminal = true;
   let launch: { executable: string; args: readonly string[] } | undefined = { executable: "cli", args: ["--prefix"] };
@@ -336,6 +394,15 @@ test("the switch notice offers Sign Back In… and Keep, and signs in to the fol
   assert.equal(await offerSignBackIn(dependencies, change(main, "me@example.com")), "signIn");
   assert.deepEqual(logins[0], { name: "UsageAI: Claude Code sign-in", environment: { CLAUDE_CONFIG_DIR: null }, executable: "cli", args: ["--prefix", "auth", "login", "--claudeai", "--email", "me@example.com"] });
   assert.equal(calls[1], "info:Sign in to me@example.com in the browser.");
+
+  // The accounts are read again once that terminal closes, and a folder signed back in asks nothing.
+  let refreshed = 0;
+  await offerSignBackIn({ ...dependencies, refresh: () => { refreshed++; } }, change(main, "me@example.com"));
+  logins.pop()?.onClosed?.();
+  assert.equal(refreshed, 1);
+  calls.length = 0;
+  assert.equal(await offerSignBackIn(dependencies, { ...change(main), signedBack: true }), "signedBack");
+  assert.deepEqual(calls, ["info:notice for Personal"]);
 
   // Another account's terminal gets its own folder.
   await offerSignBackIn(dependencies, change(work));

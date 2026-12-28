@@ -391,8 +391,19 @@ internal sealed class UsagePopupForm : Form
         }
     }
 
-    private int BannerHeight(LayoutScale scale) =>
-        _showBanner ? scale[AccountNoticeBanner.HeightBaseline] + _banner.Margin.Vertical : 0;
+    /// <summary>The banner row's height in a window <paramref name="clientWidth"/> wide: its message wraps.</summary>
+    private int BannerHeight(int clientWidth) => _showBanner
+        ? _banner.HeightFor(clientWidth - _shell.Padding.Horizontal - _banner.Margin.Horizontal) + _banner.Margin.Vertical
+        : 0;
+
+    private void SizeBannerRow(int clientWidth)
+    {
+        var height = BannerHeight(clientWidth);
+        if (_shell.RowStyles[1].Height != height)
+        {
+            _shell.RowStyles[1] = new RowStyle(SizeType.Absolute, height);
+        }
+    }
 
     /// <summary>A stale provider's Retry: refresh that provider alone.</summary>
     public event EventHandler<ProviderCardActionEventArgs>? ProviderRefreshRequested;
@@ -603,6 +614,7 @@ internal sealed class UsagePopupForm : Form
             WindowState != FormWindowState.Minimized &&
             _content is not null)
         {
+            SizeBannerRow(ClientSize.Width);
             RefreshDashboardLayout();
         }
     }
@@ -791,7 +803,7 @@ internal sealed class UsagePopupForm : Form
         _banner.Margin = scale.Pad(0, 0, RightEdge, 8);
         _banner.ApplyScale();
         _shell.RowStyles[0] = new RowStyle(SizeType.Absolute, scale[HeaderRowBaseline]);
-        _shell.RowStyles[1] = new RowStyle(SizeType.Absolute, BannerHeight(scale));
+        SizeBannerRow(ClientSize.Width);
         _shell.RowStyles[3] = new RowStyle(SizeType.Absolute, scale[FooterRowBaseline]);
         _header.ColumnStyles[1] = new ColumnStyle(
             SizeType.Absolute,
@@ -1336,9 +1348,15 @@ internal sealed class UsagePopupForm : Form
         }
 
         contentHeight = Math.Max(scale[104], contentHeight);
-        var chromeHeight = _shell.Padding.Vertical + scale[HeaderRowBaseline] + BannerHeight(scale) + scale[FooterRowBaseline];
         var nonClientWidth = Width - ClientSize.Width;
         var nonClientHeight = Height - ClientSize.Height;
+        var clientWidth = Math.Min(
+            width,
+            Math.Min(
+                workingArea.Width - nonClientWidth,
+                Math.Max(scale[260], workingArea.Width - nonClientWidth - scale[32])));
+        SizeBannerRow(clientWidth);
+        var chromeHeight = _shell.Padding.Vertical + scale[HeaderRowBaseline] + BannerHeight(clientWidth) + scale[FooterRowBaseline];
         // A comfortable minimum, but never more than the screen: at extreme scaling the minimum
         // alone can exceed the working area, and a window past the screen edge is unreachable.
         var maximumHeight = Math.Min(
@@ -1351,13 +1369,7 @@ internal sealed class UsagePopupForm : Form
             _content.AutoScroll = _needsScroll;
         }
 
-        ClientSize = new Size(
-            Math.Min(
-                width,
-                Math.Min(
-                    workingArea.Width - nonClientWidth,
-                    Math.Max(scale[260], workingArea.Width - nonClientWidth - scale[32]))),
-            desiredHeight);
+        ClientSize = new Size(clientWidth, desiredHeight);
         UpdateCardWidths();
     }
 

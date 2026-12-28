@@ -150,8 +150,16 @@ export function activate(context: vscode.ExtensionContext): void {
       providerName: (provider) => baseClients[provider].displayName,
       findLogin: (provider) => findLogin(provider),
       canRunLoginInTerminal,
-    }, change).catch(() => undefined),
+      refresh: refreshAfterSignIn,
+    }, change).then((result) => {
+      if (result === "kept" || result === "dismissed") {
+        accounts.acceptSwitch(change);
+      }
+    }, () => undefined),
   });
+  // The folder may hold someone else now, so the accounts are worked out before the reading.
+  const refreshAfterSignIn = (): void =>
+    void accounts.checkForChanges().catch(() => undefined).then(() => refreshService.refreshAfterCurrent());
   let accountsLoaded = false;
   /** The order the user dragged the cards into; it also orders the Status Bar. */
   const enabledProviderIds = () => sanitizeProviderIds(
@@ -342,8 +350,7 @@ export function activate(context: vscode.ExtensionContext): void {
       return provider === "claude" && process.platform === "darwin" ? claudeKeychainHelp : undefined;
     },
     canRunLoginInTerminal,
-    // The folder may hold someone else now, so the accounts are worked out before the reading.
-    refresh: () => void accounts.checkForChanges().catch(() => undefined).then(() => refreshService.refreshAfterCurrent()),
+    refresh: refreshAfterSignIn,
   }, state);
 
   context.subscriptions.push(

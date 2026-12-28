@@ -550,8 +550,16 @@ export function rememberedIdentityKey(identity: AccountIdentity): string | undef
 export function correctsRememberedIdentity(identity: AccountIdentity, remembered: string | undefined): boolean {
   const key = rememberedIdentityKey(identity);
   return remembered !== undefined && key !== undefined && remembered !== key &&
-    (remembered === identity.staleKey ||
-      (identity.email !== undefined && identity.organizationId !== undefined && remembered === `|${identity.organizationId.toLowerCase()}`));
+    (remembered === identity.staleKey || isRememberedPerson(identity, remembered));
+}
+
+/**
+ * Whether `remembered` names this person: this reading, or their organization from before their
+ * email was known. Mirrors `AccountIdentity.IsPerson`.
+ */
+export function isRememberedPerson(identity: AccountIdentity, remembered: string): boolean {
+  return remembered === rememberedIdentityKey(identity) ||
+    (identity.email !== undefined && identity.organizationId !== undefined && remembered === `|${identity.organizationId.toLowerCase()}`);
 }
 
 /**

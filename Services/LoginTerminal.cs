@@ -17,7 +17,24 @@ internal static partial class LoginTerminal
     /// Starts the window and returns a task that ends when it closes; null when Windows could not
     /// start it. Replaceable, so no check opens a terminal or signs anything in.
     /// </summary>
-    internal static Func<ProcessStartInfo, Task?> Opener { get; set; } = OpenWindow;
+    internal static Func<ProcessStartInfo, Task?> Opener
+    {
+        get;
+        set
+        {
+            field = value;
+            lock (Running)
+            {
+                Running.Clear();
+            }
+        }
+    } = OpenWindow;
+
+    /// <summary>
+    /// The sign-in window open for each login folder. A second click gives back the one that is
+    /// open: two logins at once would compete to write the same folder.
+    /// </summary>
+    private static readonly Dictionary<string, Task> Running = new(StringComparer.OrdinalIgnoreCase);
 
     [GeneratedRegex(@"\A[A-Za-z0-9][A-Za-z0-9._+-]*@[A-Za-z0-9][A-Za-z0-9.-]*(?=\z| \()", RegexOptions.CultureInvariant)]
     private static partial Regex LeadingEmail();
@@ -28,6 +45,27 @@ internal static partial class LoginTerminal
     /// command instead.
     /// </summary>
     public static Task? Open(string providerId, string? folder, string? person)
+    {
+        var login = $"{providerId}|{folder}";
+        lock (Running)
+        {
+            if (Running.TryGetValue(login, out var open) && !open.IsCompleted)
+            {
+                return open;
+            }
+
+            Running.Remove(login);
+            if (Start(providerId, folder, person) is not { } closed)
+            {
+                return null;
+            }
+
+            Running[login] = closed;
+            return closed;
+        }
+    }
+
+    private static Task? Start(string providerId, string? folder, string? person)
     {
         try
         {

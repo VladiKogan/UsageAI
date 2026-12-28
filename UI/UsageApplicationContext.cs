@@ -125,6 +125,7 @@ internal sealed class UsageApplicationContext : ApplicationContext
         _service.Updated += OnServiceUpdated;
         _service.AlertsRaised += OnAlertsRaised;
         _service.AccountIdentityChanged += OnAccountIdentityChanged;
+        _service.AccountIdentityCorrected += OnAccountIdentityCorrected;
 
         _popup = new UsagePopupForm(_settings);
         _popup.RefreshRequested += async (_, _) => await RefreshRequestedByUserAsync();
@@ -443,16 +444,34 @@ internal sealed class UsageApplicationContext : ApplicationContext
                     return;
                 }
 
-                var message = _accounts.NotifyIdentityChanged(eventArgs.UnitKey, eventArgs.Previous, eventArgs.Current);
+                var message = _accounts.NotifyIdentityChanged(
+                    eventArgs.UnitKey,
+                    eventArgs.Previous,
+                    eventArgs.Current,
+                    eventArgs.PreviousIdentity,
+                    eventArgs.Identity);
                 // The banner waits in the popup; a notification says it happened when it happened,
-                // since a folder signed in to someone else otherwise goes unseen until then.
-                if (_settings.NotificationsEnabled)
+                // since a folder signed in to someone else otherwise goes unseen until then. Signed
+                // back in, there is nothing to say: the banner is gone.
+                if (message is not null && _settings.NotificationsEnabled)
                 {
                     _trayIcon.ShowBalloonTip(
                         8_000,
                         Trim($"{AccountDiscovery.ProviderName(ProviderKey.ProviderOf(eventArgs.UnitKey))} account changed", MaximumBalloonTitle),
                         Trim(message, MaximumBalloonText),
                         ToolTipIcon.Warning);
+                }
+            },
+            null);
+
+    /// <summary>Posted like a switch, so the two reach the account list in the order they were read.</summary>
+    private void OnAccountIdentityCorrected(object? sender, AccountIdentityCorrectedEventArgs eventArgs) =>
+        _syncContext.Post(
+            _ =>
+            {
+                if (!_disposed && !_isExiting)
+                {
+                    _accounts?.IdentityCorrected(eventArgs.UnitKey, eventArgs.Identity);
                 }
             },
             null);
@@ -484,9 +503,17 @@ internal sealed class UsageApplicationContext : ApplicationContext
 
                 break;
             case AccountNoticeKind.IdentityChanged when notice.UnitKey is { } changedKey:
-                // Sign back in…: the folder's own sign-in, in Settings where its account is listed.
-                _accounts.Dismiss(notice);
-                if (primary)
+                if (!primary)
+                {
+                    _accounts.Dismiss(notice);
+                    break;
+                }
+
+                // Sign back in…: the folder's own sign-in, straight away. The banner stays until the
+                // previous person is there again, so a sign-in that was closed or failed can be
+                // started again. Settings has the command, or says the folder is gone, when no
+                // terminal opens.
+                if (!OpenSignIn(changedKey, notice.Previous))
                 {
                     OpenSettings(SettingsForm.AccountsSection);
                     _openSettings?.ReauthenticateAccount(changedKey, notice.Previous);
@@ -531,25 +558,32 @@ internal sealed class UsageApplicationContext : ApplicationContext
     {
         var key = status.ProviderId;
         var account = _settings.FindAccount(key);
-        var isMain = ProviderKey.IsDefault(key);
-        if (_isExiting || (!isMain && account?.Path is null) ||
-            _clients.Any(client => client is PreviewUsageClient))
-        {
-            return null;
-        }
-
-        if (!isMain && !Directory.Exists(account!.Path))
+        if (!ProviderKey.IsDefault(key) && account?.Path is { } folder && !Directory.Exists(folder))
         {
             return "This login's folder is gone. Use Locate… or Remove in Settings → Accounts.";
         }
 
-        if (LoginTerminal.Open(status.Kind, isMain ? null : account!.Path, account?.Email) is not { } closed)
+        return OpenSignIn(key, account?.Email) ? "Sign in in the terminal; UsageAI refreshes when it closes." : null;
+    }
+
+    /// <summary>
+    /// Opens a terminal signing <paramref name="key"/>'s own folder in, to <paramref name="person"/>
+    /// where the login page can be told, and reads the account once it closes. False when none
+    /// opened: a preview, an account or folder that is gone, or no CLI.
+    /// </summary>
+    private bool OpenSignIn(string key, string? person)
+    {
+        var folder = ProviderKey.IsDefault(key) ? null : _settings.FindAccount(key)?.Path;
+        if (_isExiting ||
+            (!ProviderKey.IsDefault(key) && !Directory.Exists(folder)) ||
+            _clients.Any(client => client is PreviewUsageClient) ||
+            LoginTerminal.Open(ProviderKey.ProviderOf(key), folder, person) is not { } closed)
         {
-            return null;
+            return false;
         }
 
         _ = RefreshAfterSignInAsync(key, closed);
-        return "Sign in in the terminal; UsageAI refreshes when it closes.";
+        return true;
     }
 
     /// <summary>
@@ -567,8 +601,18 @@ internal sealed class UsageApplicationContext : ApplicationContext
                 return;
             }
 
+            _accounts?.ReadAfterSignIn(key);
             ScanAccountsIfDue();
-            _ = _service.RefreshProviderAsync(key, _popup.Visible);
+            // Behind whatever those announced: a folder that now repeats another account is not polled.
+            _syncContext.Post(
+                _ =>
+                {
+                    if (!_disposed && !_isExiting)
+                    {
+                        _ = _service.RefreshProviderAsync(key, _popup.Visible);
+                    }
+                },
+                null);
         });
     }
 
@@ -1350,6 +1394,7 @@ internal sealed class UsageApplicationContext : ApplicationContext
             _service.Updated -= OnServiceUpdated;
             _service.AlertsRaised -= OnAlertsRaised;
             _service.AccountIdentityChanged -= OnAccountIdentityChanged;
+            _service.AccountIdentityCorrected -= OnAccountIdentityCorrected;
             if (_accounts is not null)
             {
                 _accounts.AccountsChanged -= OnAccountsChanged;

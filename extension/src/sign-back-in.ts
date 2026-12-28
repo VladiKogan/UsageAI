@@ -105,18 +105,25 @@ export interface SignBackInDependencies {
   readonly canRunLoginInTerminal?: () => boolean;
   /** The editor's environment, which decides whether the main login's command clears a variable. */
   readonly environment?: () => NodeJS.ProcessEnv;
+  /** Reads who is signed in again once the terminal has closed. */
+  readonly refresh?: () => void;
 }
 
-export type SignBackInResult = "signIn" | "kept" | "dismissed";
+export type SignBackInResult = "signIn" | "kept" | "dismissed" | "signedBack";
 
 /**
  * The notice for a login folder now signed in to someone else: "Sign Back In…" starts that folder's
- * own sign-in, "Keep" (or dismissing it) leaves the folder as it is.
+ * own sign-in, "Keep" (or dismissing it) leaves the folder as it is. Once it is signed back in,
+ * a message that closes by itself says so, with nothing to answer.
  */
 export async function offerSignBackIn(
   dependencies: SignBackInDependencies,
   change: AccountIdentityChange,
 ): Promise<SignBackInResult> {
+  if (change.signedBack) {
+    dependencies.ui.info(change.message);
+    return "signedBack";
+  }
   const choice = await dependencies.ui.warn(change.message, signBackInAction, keepAction);
   if (choice === signBackInAction) {
     await signBackIn(dependencies, change);
@@ -146,6 +153,7 @@ export async function signBackIn(dependencies: SignBackInDependencies, change: A
       environment: { [variable]: isMain ? null : account.path },
       executable: launch.executable,
       args: [...launch.args, ...loginArguments(account.provider), ...(email ? ["--email", email] : [])],
+      ...(dependencies.refresh ? { onClosed: dependencies.refresh } : {}),
     });
     ui.info(hint);
     return;
