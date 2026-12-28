@@ -537,8 +537,9 @@ internal sealed partial class SettingsForm
     }
 
     /// <summary>
-    /// The account banner's "Sign back in…" for a folder now signed in to someone else: selects the
-    /// account and offers its sign-in once the window is showing, naming who to sign in to.
+    /// The account banner's "Sign back in…" when it could not open a terminal itself: selects the
+    /// account and goes through its Re-authenticate once the window is showing, which says what is
+    /// wrong or gives the command to run, naming who to sign in to.
     /// </summary>
     internal void ReauthenticateAccount(string key, string? signInAs)
     {
@@ -593,29 +594,17 @@ internal sealed partial class SettingsForm
             return;
         }
 
-        // A folder UsageAI did not create is the user's: a terminal signs it in where it is.
+        // A folder UsageAI did not create is the user's: a terminal signs it in where it is, at once.
         var folder = account?.Path ?? AccountDiscovery.DefaultFolder(providerId);
-        var whom = signInAs is null ? string.Empty : $"\n\nSign in to {signInAs}.";
-        if (_accountActions is not null)
+        if (_accountActions is not null &&
+            LoginTerminal.Open(providerId, ProviderKey.IsDefault(key) ? null : folder, signInAs) is { } closed)
         {
-            if (!Confirm(new SettingsPrompt(
-                    "Re-authenticate",
-                    $"Sign {AccountDiscovery.ProviderName(providerId)} in again",
-                    $"A terminal opens and runs {AccountCommands.LoginCommand(providerId)} for:\n\n{folder}\n\nFinish in the browser; UsageAI refreshes when the terminal closes.{whom}",
-                    "Open terminal",
-                    "Close")))
-            {
-                return;
-            }
-
-            if (LoginTerminal.Open(providerId, ProviderKey.IsDefault(key) ? null : folder, signInAs) is { } closed)
-            {
-                _accountActions.RefreshAfterSignIn(key, closed);
-                return;
-            }
+            _accountActions.RefreshAfterSignIn(key, closed);
+            return;
         }
 
         // No CLI found, or no terminal opened: the command to run by hand.
+        var whom = signInAs is null ? string.Empty : $"\n\nSign in to {signInAs}.";
         var login = AccountCommands.LoginCommand(providerId)[providerId.Length..];
         var command = ProviderKey.IsDefault(key) ? AccountCommands.SignInMain(providerId)
             : account?.Command is { } own && _accountActions?.Manager.Terminal is { } terminal &&

@@ -14,13 +14,20 @@ internal enum AccountNoticeKind
     IdentityChanged,
 }
 
-/// <summary>A banner the popup shows until it is answered.</summary>
+/// <summary>
+/// A banner the popup shows until it is answered. An <see cref="AccountNoticeKind.IdentityChanged"/>
+/// one also goes once its folder is signed back in to <see cref="Previous"/>, which the identity
+/// hashes tell.
+/// </summary>
 internal sealed record AccountNotice(
     AccountNoticeKind Kind,
     string ProviderId,
     string Message,
     string? UnitKey = null,
-    string? Previous = null);
+    string? Previous = null,
+    string? PreviousIdentity = null,
+    string? Identity = null,
+    bool NamesEmail = false);
 
 /// <summary>What adding a login folder came to.</summary>
 internal sealed record AccountAddResult(string? UnitKey, string? Problem)
@@ -691,6 +698,13 @@ internal sealed class AccountManager
             return result;
         }
 
+        // A banner about the old folder has no account left to act on.
+        if (!unitKey.Equals(result.UnitKey, StringComparison.OrdinalIgnoreCase) &&
+            _notices.RemoveAll(notice => unitKey.Equals(notice.UnitKey, StringComparison.OrdinalIgnoreCase)) > 0)
+        {
+            NoticesChanged?.Invoke(this, EventArgs.Empty);
+        }
+
         // The account's terminal command follows it to the new folder, or goes when it cannot.
         // The account has moved either way; a command that could not follow is said, not dropped silently.
         if (account.Command is { } command && _settings.FindAccount(result.UnitKey!) is { Path: { } path } moved)
@@ -791,8 +805,18 @@ internal sealed class AccountManager
     /// Queues the banner for a folder now signed in to someone else and returns its text, which the
     /// tray also shows as a notification. When the new person is one another account already shows,
     /// the folder becomes that account's repeat and the banner says so.
+    /// <para>
+    /// While an earlier banner for the folder is unanswered, the person it named is still the one
+    /// to go back to: signing in to them removes the banner and returns null, since nothing is left
+    /// to tell, and signing in to a third person keeps offering them.
+    /// </para>
     /// </summary>
-    public string NotifyIdentityChanged(string unitKey, string? previous, string current)
+    public string? NotifyIdentityChanged(
+        string unitKey,
+        string? previous,
+        string current,
+        string? previousIdentity = null,
+        AccountIdentity? identity = null)
     {
         // The person who left may have been the one another folder repeated, or the new one may
         // repeat an account already shown.
@@ -800,22 +824,88 @@ internal sealed class AccountManager
         var providerId = ProviderKey.ProviderOf(unitKey);
         var name = AccountDiscovery.ProviderName(providerId);
         var account = _settings.FindAccount(unitKey);
+        if (_notices.Find(notice => IsIdentityNotice(notice, unitKey)) is { Previous: not null } unanswered)
+        {
+            (previous, previousIdentity) = (unanswered.Previous, unanswered.PreviousIdentity);
+        }
+
+        _notices.RemoveAll(notice => IsIdentityNotice(notice, unitKey));
+        if (identity is not null && identity.IsPerson(previousIdentity))
+        {
+            AnnounceNotices(duplicatesChanged);
+            return null;
+        }
+
         var folder = ProviderKey.IsDefault(unitKey) ? _defaultFolder(providerId) : account?.Path;
         var which = $"The {name} login in {(folder is null ? "its folder" : AccountDiscovery.DisplayFolder(folder, _userProfile))}";
         var was = previous is null ? string.Empty : $" (was {previous})";
         var message = account?.DuplicateOf is { } shownAs
             ? $"{which} is now signed in to {current}{was}, the account {shownAs} already shows, so it is hidden."
             : $"{which} is now signed in to {current}{was}.";
-        _notices.RemoveAll(notice => notice.Kind == AccountNoticeKind.IdentityChanged && unitKey.Equals(notice.UnitKey, StringComparison.OrdinalIgnoreCase));
-        _notices.Add(new AccountNotice(AccountNoticeKind.IdentityChanged, providerId, message, unitKey, previous));
-        if (duplicatesChanged)
+        _notices.Add(new AccountNotice(
+            AccountNoticeKind.IdentityChanged,
+            providerId,
+            message,
+            unitKey,
+            previous,
+            previousIdentity,
+            identity?.Hash,
+            NamesEmail: identity?.Email is not null));
+        AnnounceNotices(duplicatesChanged);
+        return message;
+    }
+
+    /// <summary>
+    /// A folder's person was read more accurately (see <see cref="AccountIdentity.Corrects"/>), which
+    /// is no switch. Claude's profile can keep naming the person who left for a while after a sign-in,
+    /// so signing back in may arrive this way: the banner goes when it no longer names who is there.
+    /// One that knew only the organisation still does once the email is known.
+    /// </summary>
+    public void IdentityCorrected(string unitKey, AccountIdentity identity)
+    {
+        if (_notices.RemoveAll(notice =>
+                IsIdentityNotice(notice, unitKey) &&
+                notice.Identity is { } announced &&
+                identity.Hash != announced &&
+                (notice.NamesEmail || identity.IsPerson(notice.PreviousIdentity))) > 0)
+        {
+            NoticesChanged?.Invoke(this, EventArgs.Empty);
+        }
+    }
+
+    /// <summary>
+    /// Reads who a folder holds right after its sign-in window closed. A poll learns that only when
+    /// its usage request succeeds, reads the account at all, and finds the credential file rewritten
+    /// (Claude's token can live in Credential Manager), and the banner must not wait for any of them.
+    /// A found repeat was never announced; <see cref="RecheckRepeatedLogins"/> reads it silently.
+    /// </summary>
+    public void ReadAfterSignIn(string unitKey)
+    {
+        var providerId = ProviderKey.ProviderOf(unitKey);
+        var account = _settings.FindAccount(unitKey);
+        var folder = ProviderKey.IsDefault(unitKey) ? _defaultFolder(providerId) : account?.Path;
+        if (AccountDiscovery.SupportsAccounts(providerId) &&
+            folder is not null &&
+            account is not { Source: AccountSource.Found, DuplicateOf: not null } &&
+            AccountDiscovery.ReadIdentity(providerId, folder, _userProfile) is { } identity)
+        {
+            RecordIdentity?.Invoke(unitKey, identity);
+        }
+    }
+
+    private static bool IsIdentityNotice(AccountNotice notice, string unitKey) =>
+        notice.Kind == AccountNoticeKind.IdentityChanged &&
+        unitKey.Equals(notice.UnitKey, StringComparison.OrdinalIgnoreCase);
+
+    private void AnnounceNotices(bool accountsChanged)
+    {
+        if (accountsChanged)
         {
             Commit();
-            return message;
+            return;
         }
 
         NoticesChanged?.Invoke(this, EventArgs.Empty);
-        return message;
     }
 
     /// <summary>
@@ -920,6 +1010,8 @@ internal sealed class AccountManager
                 ? account.IdentitySinceUtc
                 : DateTimeOffset.UtcNow;
             account.Identity = fresh.Hash;
+            // Silent, but a banner from when the folder switched must not outlive who it named.
+            IdentityCorrected(account.UnitKey, fresh);
         }
 
         account.Email = fresh.Email;

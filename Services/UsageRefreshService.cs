@@ -12,11 +12,18 @@ internal sealed class UsageAlertEventArgs : EventArgs
 /// <summary>A known login folder that is now signed in to someone else.</summary>
 internal sealed class AccountIdentityChangedEventArgs : EventArgs
 {
-    public AccountIdentityChangedEventArgs(string unitKey, string? previous, string current)
+    public AccountIdentityChangedEventArgs(
+        string unitKey,
+        string? previous,
+        string current,
+        string? previousIdentity = null,
+        AccountIdentity? identity = null)
     {
         UnitKey = unitKey;
         Previous = previous;
         Current = current;
+        PreviousIdentity = previousIdentity;
+        Identity = identity;
     }
 
     public string UnitKey { get; }
@@ -26,6 +33,20 @@ internal sealed class AccountIdentityChangedEventArgs : EventArgs
 
     /// <summary>Who is signed in now (an email, or the account's label).</summary>
     public string Current { get; }
+
+    /// <summary>The hash of who was signed in before, to recognise them when they are signed back in.</summary>
+    public string? PreviousIdentity { get; }
+
+    /// <summary>Who is signed in now, as read from the folder.</summary>
+    public AccountIdentity? Identity { get; }
+}
+
+/// <summary>A login folder whose person was read more accurately; nobody switched.</summary>
+internal sealed class AccountIdentityCorrectedEventArgs(string unitKey, AccountIdentity identity) : EventArgs
+{
+    public string UnitKey { get; } = unitKey;
+
+    public AccountIdentity Identity { get; } = identity;
 }
 
 /// <summary>
@@ -127,6 +148,9 @@ internal sealed class UsageRefreshService : IDisposable
 
     /// <summary>Raised when a known login folder turns out to be signed in to a different person.</summary>
     public event EventHandler<AccountIdentityChangedEventArgs>? AccountIdentityChanged;
+
+    /// <summary>Raised when a folder's person was read more accurately, which announces nothing.</summary>
+    public event EventHandler<AccountIdentityCorrectedEventArgs>? AccountIdentityCorrected;
 
     /// <summary>
     /// Visible providers in the user's preferred order, a provider's accounts together. When a
@@ -606,6 +630,7 @@ internal sealed class UsageRefreshService : IDisposable
                 _accountsChanged = false;
             }
 
+            AccountIdentityCorrected?.Invoke(this, new AccountIdentityCorrectedEventArgs(unitKey, identity));
             return false;
         }
 
@@ -639,7 +664,9 @@ internal sealed class UsageRefreshService : IDisposable
             new AccountIdentityChangedEventArgs(
                 unitKey,
                 previous,
-                AccountManager.DescribePerson(identity.Email, identity.OrganizationName, account.DisplayLabel)));
+                AccountManager.DescribePerson(identity.Email, identity.OrganizationName, account.DisplayLabel),
+                previousHash,
+                identity));
         return true;
     }
 

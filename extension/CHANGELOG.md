@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- **Signing back in no longer asks you to sign back in.** Once the folder holds its previous account
+  again, a short message says so and closes by itself, where a second warning used to offer
+  **Sign Back In…** for the account you had just left. The accounts are also read as soon as the
+  sign-in terminal closes, not up to a minute later. If you sign in to the wrong account on the way,
+  the warning still offers the one you had first.
+
 ## 0.1.31
 
 ### Changed

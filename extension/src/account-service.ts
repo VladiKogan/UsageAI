@@ -7,6 +7,7 @@ import {
   accountProviderIds,
   claudeProfilePath,
   correctsRememberedIdentity,
+  isRememberedPerson,
   credentialFileName,
   defaultAccountId,
   defaultLoginFolder,
@@ -126,6 +127,8 @@ export interface AccountIdentityChange {
   readonly previous?: string;
   /** For a folder that now repeats a shown account: that account's label. */
   readonly shownAs?: string;
+  /** The folder is back with the person it held before a switch still unanswered: nothing to ask. */
+  readonly signedBack?: true;
   readonly message: string;
 }
 
@@ -359,6 +362,8 @@ export interface AccountServiceDependencies {
 export class AccountService {
   private readonly emitter = new EventEmitter();
   private discovered: readonly DiscoveredFolder[] = [];
+  /** Who each folder held before a switch the user has not accepted, so signing back in is recognised. */
+  private readonly switchedFrom = new Map<string, { readonly key: string; readonly person?: string; readonly change?: AccountIdentityChange }>();
   private input: Omit<ResolveAccountsInput, "state"> = { defaults: [], configured: [], discovered: [] };
   private state: AccountState | undefined;
   /** `usageai.accounts` entries whose folder holds no login, so Manage Accounts can remove them. */
@@ -691,16 +696,17 @@ export class AccountService {
    * Remembers who each login folder holds and since when. The first record of all, and the main
    * login's first reading, leave the time out (earliest); a folder first seen later, or one now
    * signed in to someone else, gets the current time. A folder whose profile cannot be read keeps
-   * its record, so signing back in to the same person is no switch. Returns the folders that switched.
+   * its record, so signing back in to the same person is no switch. Returns the folders that switched,
+   * and those signed back in after a switch the user has not accepted.
    */
-  private recordIdentities(): Array<{ readonly unit: string; readonly previous?: string }> {
+  private recordIdentities(): Array<{ readonly unit: string; readonly previous?: string; readonly signedBack?: true }> {
     const state = this.state;
     if (!state) {
       return [];
     }
     const before = state.identities;
     const next: Record<string, RememberedIdentity> = { ...before };
-    const switched: Array<{ unit: string; previous?: string }> = [];
+    const switched: Array<{ unit: string; previous?: string; signedBack?: true }> = [];
     const known = this.knownLogins();
     let changed = before === undefined;
     for (const { unit, identity } of known) {
@@ -710,6 +716,13 @@ export class AccountService {
       }
       const person = describePerson(identity).slice(0, maxPersonCharacters);
       const previous = before?.[unit];
+      const from = this.switchedFrom.get(unit);
+      // A stale Claude profile makes the return arrive as a correction, so it is looked for in both.
+      const signedBack = previous !== undefined && previous.key !== key && from !== undefined && isRememberedPerson(identity, from.key);
+      if (signedBack) {
+        this.switchedFrom.delete(unit);
+        switched.push({ unit, signedBack });
+      }
       let since: number | undefined;
       if (!previous) {
         since = before === undefined || !unit.includes("@") ? undefined : this.now();
@@ -718,7 +731,12 @@ export class AccountService {
         since = previous.since;
       } else {
         since = this.now();
-        switched.push({ unit, ...(previous.person ? { previous: previous.person } : {}) });
+        if (!signedBack) {
+          // Until the user accepts a switch, the person to go back to is the one before the first.
+          const original = from ?? { key: previous.key, ...(previous.person ? { person: previous.person } : {}) };
+          this.switchedFrom.set(unit, original);
+          switched.push({ unit, ...(original.person ? { previous: original.person } : {}) });
+        }
       }
       const record: RememberedIdentity = { key, ...(since !== undefined ? { since } : {}), person };
       if (!previous || previous.key !== record.key || previous.since !== record.since || previous.person !== record.person) {
@@ -741,32 +759,53 @@ export class AccountService {
     return switched;
   }
 
-  /** Tells the user about each shown or repeating folder now signed in to someone else. */
+  /**
+   * The user leaves a folder with the person it holds now: going back would be a switch like any
+   * other. VS Code keeps every unanswered notice, so an answer to an earlier one changes nothing.
+   */
+  public acceptSwitch(change: AccountIdentityChange): void {
+    const unit = change.account.unitKey;
+    if (this.switchedFrom.get(unit)?.change === change) {
+      this.switchedFrom.delete(unit);
+    }
+  }
+
+  /** Tells the user about each shown or repeating folder now signed in to someone else, or signed back in. */
   private announceSwitches(switched: ReturnType<AccountService["recordIdentities"]>): void {
     if (this.disposed || !this.dependencies.identityChanged) {
       return;
     }
-    for (const { unit, previous } of switched) {
+    for (const { unit, previous, signedBack } of switched) {
       const duplicate = this.resolved.duplicates.find((entry) => entry.account.unitKey === unit);
       const account = duplicate?.account ?? this.resolved.shown.find((entry) => entry.unitKey === unit);
       // A found folder that only ever repeated someone was never shown or asked about: its change
       // is recorded silently. One the user answered with Show was theirs to see.
       if (!account || (duplicate && account.source === "found" && !this.currentState().shown.includes(account.id))) {
+        // Never told about, so there is no switch to go back from.
+        this.switchedFrom.delete(unit);
         continue;
       }
       const current = describePerson(account.identity);
       const which = `The ${loginNames[account.provider]} login in ${displayFolder(account.path, this.dependencies.home())}`;
       const was = previous ? ` (was ${previous})` : "";
-      const message = duplicate
+      const message = signedBack
+        ? `${which} is signed back in to ${current}.`
+        : duplicate
         ? `${which} is now signed in to ${current}${was}, the account ${duplicate.shownAs} already shows, so it is hidden.`
         : `${which} is now signed in to ${current}${was}.`;
-      this.dependencies.identityChanged({
+      const change: AccountIdentityChange = {
         account,
         current,
         ...(previous ? { previous } : {}),
         ...(duplicate ? { shownAs: duplicate.shownAs } : {}),
+        ...(signedBack ? { signedBack } : {}),
         message,
-      });
+      };
+      const from = this.switchedFrom.get(unit);
+      if (from) {
+        this.switchedFrom.set(unit, { ...from, change });
+      }
+      this.dependencies.identityChanged(change);
     }
   }
 

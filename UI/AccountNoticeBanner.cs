@@ -24,6 +24,7 @@ internal sealed class AccountNoticeEventArgs : EventArgs
 /// </summary>
 internal sealed class AccountNoticeBanner : TableLayoutPanel
 {
+    /// <summary>The height with a one-line message; <see cref="HeightFor"/> grows it for a longer one.</summary>
     public const int HeightBaseline = 70;
 
     private readonly Label _message;
@@ -49,7 +50,6 @@ internal sealed class AccountNoticeBanner : TableLayoutPanel
 
         _message = new Label
         {
-            AutoEllipsis = true,
             Dock = DockStyle.Fill,
             Font = Typography.Text(8.6F),
             Margin = Padding.Empty,
@@ -84,6 +84,19 @@ internal sealed class AccountNoticeBanner : TableLayoutPanel
         }
 
         Invalidate();
+    }
+
+    /// <summary>
+    /// The height that shows the whole message, wrapped, above the buttons when the banner is
+    /// <paramref name="width"/> wide: who is signed in now is at the end of it.
+    /// </summary>
+    public int HeightFor(int width)
+    {
+        var message = _message.GetPreferredSize(new Size(Math.Max(1, width - Padding.Horizontal), 0)).Height;
+        var buttons = Math.Max(
+            _primary.GetPreferredSize(Size.Empty).Height + _primary.Margin.Vertical,
+            _secondary.GetPreferredSize(Size.Empty).Height + _secondary.Margin.Vertical);
+        return Math.Max(Scale()[HeightBaseline], Padding.Vertical + message + buttons);
     }
 
     protected override void OnHandleCreated(EventArgs e)

@@ -4,6 +4,26 @@ All notable changes to UsageAI are documented here.
 
 The project follows [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Changed
+
+- **Sign back in… and Re-authenticate open the terminal in one click.** They used to open Settings
+  and ask again with an **Open terminal** button first. Settings opens only when no terminal could,
+  with the command to copy or the reason. A second click while that terminal is open does not start
+  another sign-in. An account UsageAI created still signs in from its own
+  window when you use **Re-authenticate** in Settings.
+
+### Fixed
+
+- **The account banner goes away once you are signed back in.** Signing back in counted as another
+  switch, so a new banner replaced the first one and read much the same. The banner now stays until
+  the previous person is there again, so a sign-in you closed can be started again, and then it
+  disappears with no notification. If you sign in to the wrong account on the way, it still offers
+  the one you had first.
+- **The account banner shows its whole message.** Longer ones were cut off at one line, just before
+  the part that says who is signed in now; they wrap and the popup grows to fit.
+
 ## [0.23.1] - 2026-12-25
 
 ### Changed
