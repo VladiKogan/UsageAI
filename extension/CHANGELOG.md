@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- **GitHub Copilot shows a full gauge once the monthly credits run out.** The AI credits limit
+  disappeared at that point and left only the unlimited Chat and Completions rows, because GitHub
+  marks a spent allowance much like one the plan does not include.
+
 ## 0.1.32
 
 ### Fixed

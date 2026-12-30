@@ -246,16 +246,24 @@ internal sealed class GitHubCopilotUsageClient : IUsageClient
             return;
         }
 
+        // GitHub also clears has_quota once an allowance is spent, so only a quota without an
+        // allowance is one the plan does not include.
+        var entitlement = GetDouble(quota, "entitlement");
         if (quota.TryGetProperty("has_quota", out var hasQuota) &&
-            hasQuota.ValueKind is JsonValueKind.False)
+            hasQuota.ValueKind is JsonValueKind.False &&
+            entitlement is not > 0)
         {
             return;
         }
 
         var unlimited = GetBoolean(quota, "unlimited");
         var remainingPercent = GetDouble(quota, "percent_remaining");
-        var entitlement = GetDouble(quota, "entitlement");
         var remaining = GetDouble(quota, "quota_remaining") ?? GetDouble(quota, "remaining");
+        if (remaining is < 0)
+        {
+            // The last request can overshoot the allowance and leave a remainder such as -0.9.
+            remaining = 0;
+        }
 
         if (remainingPercent is null && entitlement is > 0 && remaining is not null)
         {

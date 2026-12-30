@@ -843,6 +843,34 @@ internal static class Program
         var unusableReset = GitHubCopilotUsageClient.ParseSnapshot(placeholder.RootElement).Metrics.Single();
         Equal(76, unusableReset.UsedPercent);
         Null(unusableReset.DurationMinutes);
+        // A spent allowance reports has_quota false and a remainder below zero; it still leads as
+        // full, while a quota the plan does not include (no allowance) stays out.
+        using var spentDocument = JsonDocument.Parse(
+            """
+            {
+              "quota_snapshots": {
+                "premium_interactions": {
+                  "entitlement": 1500,
+                  "has_quota": false,
+                  "percent_remaining": 0,
+                  "quota_remaining": -0.9,
+                  "remaining": -1,
+                  "token_based_billing": true,
+                  "unlimited": false
+                },
+                "chat": { "entitlement": 0, "has_quota": true, "percent_remaining": 100, "unlimited": true },
+                "completions": { "entitlement": 0, "has_quota": false, "unlimited": false }
+              }
+            }
+            """);
+        var spent = GitHubCopilotUsageClient.ParseSnapshot(spentDocument.RootElement);
+        Equal(2, spent.Metrics.Count);
+        Equal("AI credits", spent.Metrics[0].Name);
+        True(spent.Metrics[0].HasQuota);
+        Equal(100, spent.Metrics[0].UsedPercent);
+        Equal("0% LEFT", spent.Metrics[0].DisplayRemaining);
+        Equal("0 of 1,500 left", spent.Metrics[0].DisplaySecondary.Replace(
+            CultureInfo.CurrentCulture.NumberFormat.NumberGroupSeparator, ",", StringComparison.Ordinal));
         True(snapshot.Metrics[1].IsUnlimited);
         False(snapshot.Metrics[1].HasQuota);
         Equal(76, snapshot.HighestUsedPercent);

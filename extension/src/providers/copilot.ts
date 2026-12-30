@@ -290,12 +290,19 @@ function addQuotaWindow(
   fallbackReset: string | undefined,
 ): void {
   const quota = getObject(snapshots, propertyName);
-  if (!quota || quota.has_quota === false) {
+  if (!quota) {
+    return;
+  }
+  // GitHub also clears has_quota once an allowance is spent, so only a quota without an allowance
+  // is one the plan does not include.
+  const entitlement = getNumber(quota, "entitlement");
+  if (quota.has_quota === false && !(entitlement && entitlement > 0)) {
     return;
   }
   const unlimited = getBoolean(quota, "unlimited");
-  const entitlement = getNumber(quota, "entitlement");
-  const remaining = getNumber(quota, "quota_remaining") ?? getNumber(quota, "remaining");
+  // The last request can overshoot the allowance and leave a remainder such as -0.9.
+  const reportedRemaining = getNumber(quota, "quota_remaining") ?? getNumber(quota, "remaining");
+  const remaining = reportedRemaining === undefined ? undefined : Math.max(0, reportedRemaining);
   let remainingPercent = getNumber(quota, "percent_remaining");
   if (remainingPercent === undefined && entitlement && entitlement > 0 && remaining !== undefined) {
     remainingPercent = remaining / entitlement * 100;

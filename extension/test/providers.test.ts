@@ -186,6 +186,27 @@ test("Copilot retains metered and unlimited quotas", () => {
   }).metrics[0];
   assert.equal(placeholder?.usedPercent, 76);
   assert.equal(placeholder?.durationMinutes, undefined);
+  // A spent allowance reports has_quota false and a remainder below zero; it still leads as full,
+  // while a quota the plan does not include (no allowance) stays out.
+  const spent = parseCopilotSnapshot({
+    quota_snapshots: {
+      premium_interactions: {
+        entitlement: 1500,
+        has_quota: false,
+        percent_remaining: 0,
+        quota_remaining: -0.9,
+        remaining: -1,
+        token_based_billing: true,
+        unlimited: false,
+      },
+      chat: { entitlement: 0, has_quota: true, percent_remaining: 100, unlimited: true },
+      completions: { entitlement: 0, has_quota: false, unlimited: false },
+    },
+  }).metrics;
+  assert.deepEqual(spent.map((metric) => metric.name), ["AI credits", "Chat"]);
+  assert.equal(spent[0]?.usedPercent, 100);
+  assert.equal(spent[0]?.remainingText, "0% LEFT");
+  assert.match(spent[0]?.usageText ?? "", /^0 of 1\D?500 left$/u);
 });
 
 test("Copilot names an individual plan from its SKU", () => {
