@@ -1247,7 +1247,12 @@ internal sealed class UsagePopupForm : Form
         var provider = ProviderNames.Popup(status, headline: true);
         if (projection is { BeforeReset: true })
         {
-            return $"{provider} runs out first: {metric.Name} at {value}, around {UsageFormatting.AbsoluteReset(projection.ExhaustedAt, now, System.Globalization.CultureInfo.CurrentCulture)}.";
+            // A limit that is already spent has no forecast, so nothing else is the first to run out.
+            var alreadySpent = states
+                .Where(state => state.Snapshot is not null)
+                .SelectMany(state => state.Snapshot!.Metrics)
+                .Any(other => other.HasQuota && other.UsedPercent >= 100 && !(other.ResetsAt <= now));
+            return $"{provider} runs out {(alreadySpent ? "next" : "first")}: {metric.Name} at {value}, around {UsageFormatting.AbsoluteReset(projection.ExhaustedAt, now, System.Globalization.CultureInfo.CurrentCulture)}.";
         }
 
         var reset = UsageFormatting.RelativeReset(metric.ResetsAt, now);

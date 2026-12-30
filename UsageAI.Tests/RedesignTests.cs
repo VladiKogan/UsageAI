@@ -171,6 +171,17 @@ internal static class RedesignTests
         var forecast = UsagePopupForm.HeadlineText(new[] { codex }, false, QuotaDisplay.Used, history, now);
         True(forecast.StartsWith("Codex runs out first: Weekly at 80% used, around ", StringComparison.Ordinal));
 
+        // Beside a limit that is already spent it is the next to run out, until that one resets.
+        var spent = Metric("AI credits", UsageMetricKind.Monthly, 100);
+        var besideSpent = UsagePopupForm.HeadlineText(
+            new[] { codex, Status("copilot", "GitHub Copilot", spent with { ResetsAt = now.AddDays(18) }) },
+            false, QuotaDisplay.Used, history, now);
+        True(besideSpent.StartsWith("Codex runs out next: Weekly at 80% used, around ", StringComparison.Ordinal));
+        var besideReset = UsagePopupForm.HeadlineText(
+            new[] { codex, Status("copilot", "GitHub Copilot", spent with { ResetsAt = now.AddMinutes(-1) }) },
+            false, QuotaDisplay.Used, history, now);
+        True(besideReset.StartsWith("Codex runs out first: ", StringComparison.Ordinal));
+
         // A limit forecast to run out outranks a busier one that will reset in time.
         var busyButSafe = Status("claude", "Claude Code", Metric("Weekly", UsageMetricKind.Rolling, 95) with { ResetsAt = now.AddHours(1) });
         var headline = UsagePopupForm.SelectHeadline(new[] { busyButSafe, codex }, history, now)!;

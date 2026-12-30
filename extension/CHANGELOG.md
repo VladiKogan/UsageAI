@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- **GitHub Copilot shows a full gauge once the monthly credits run out.** The AI credits limit
+  disappeared at that point and left only the unlimited Chat and Completions rows, because GitHub
+  marks a spent allowance much like one the plan does not include.
+- **Copilot Business and Enterprise seats show when their credits are used up.** A spent organization
+  pool, or a seat GitHub has cut off, now reads as full; the pool's limit used to disappear.
+- **An unexpected value in Copilot's reply no longer hides limits that can still be read.** A number
+  sent as text is understood, and a missing one skips only what it belongs to.
+
 ## 0.1.32
 
 ### Fixed

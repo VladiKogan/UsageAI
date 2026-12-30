@@ -191,9 +191,10 @@ internal sealed class GitHubCopilotUsageClient : IUsageClient
 
         if (root.TryGetProperty("quota_snapshots", out var snapshots) && snapshots.ValueKind == JsonValueKind.Object)
         {
-            AddQuotaWindow(windows, snapshots, "premium_interactions", 0, resetAt);
-            AddQuotaWindow(windows, snapshots, "chat", 1, resetAt);
-            AddQuotaWindow(windows, snapshots, "completions", 2, resetAt);
+            var managedSeat = GetString(root, "copilot_plan")?.Trim().ToLowerInvariant() is "business" or "enterprise";
+            AddQuotaWindow(windows, snapshots, "premium_interactions", 0, resetAt, managedSeat);
+            AddQuotaWindow(windows, snapshots, "chat", 1, resetAt, managedSeat);
+            AddQuotaWindow(windows, snapshots, "completions", 2, resetAt, managedSeat);
         }
 
         // Metered quotas lead; unlimited ones are reported but never crowd out a real limit.
@@ -239,30 +240,49 @@ internal sealed class GitHubCopilotUsageClient : IUsageClient
         JsonElement snapshots,
         string propertyName,
         int order,
-        DateTimeOffset? fallbackReset)
+        DateTimeOffset? fallbackReset,
+        bool managedSeat)
     {
         if (!snapshots.TryGetProperty(propertyName, out var quota) || quota.ValueKind != JsonValueKind.Object)
         {
             return;
         }
 
-        if (quota.TryGetProperty("has_quota", out var hasQuota) &&
-            hasQuota.ValueKind is JsonValueKind.False)
+        // GitHub also clears has_quota once an allowance is spent, so only a metered quota without
+        // an allowance is one the plan does not include.
+        var entitlement = GetDouble(quota, "entitlement");
+        var unlimited = GetBoolean(quota, "unlimited");
+        var withoutQuota = quota.TryGetProperty("has_quota", out var hasQuota) &&
+            hasQuota.ValueKind is JsonValueKind.False;
+        if (withoutQuota && !unlimited && entitlement is not > 0)
         {
             return;
         }
 
-        var unlimited = GetBoolean(quota, "unlimited");
+        // An organization's pooled credits are reported as unlimited until the pool is spent, and an
+        // organization can cut a seat off before its own allowance is. VS Code reads both this way
+        // (isChatQuotaExceeded); on a personal plan the reported percentage still counts.
+        var exhausted = withoutQuota &&
+            propertyName == "premium_interactions" &&
+            (unlimited || managedSeat);
+        unlimited = unlimited && !exhausted;
+
         var remainingPercent = GetDouble(quota, "percent_remaining");
-        var entitlement = GetDouble(quota, "entitlement");
         var remaining = GetDouble(quota, "quota_remaining") ?? GetDouble(quota, "remaining");
+        if (remaining is < 0)
+        {
+            // The last request can overshoot the allowance and leave a remainder such as -0.9.
+            remaining = 0;
+        }
 
         if (remainingPercent is null && entitlement is > 0 && remaining is not null)
         {
             remainingPercent = remaining.Value / entitlement.Value * 100;
         }
 
-        remainingPercent = Math.Clamp(remainingPercent ?? (unlimited ? 100 : 0), 0, 100);
+        remainingPercent = exhausted
+            ? 0
+            : Math.Clamp(remainingPercent ?? (unlimited ? 100 : 0), 0, 100);
         var usedPercent = (int)Math.Round(100 - remainingPercent.Value, MidpointRounding.AwayFromZero);
         var resetAt = ParseUnixTime(quota, "quota_reset_at") ?? fallbackReset;
         var name = propertyName switch
@@ -277,6 +297,8 @@ internal sealed class GitHubCopilotUsageClient : IUsageClient
         var remainingText = unlimited ? "UNLIMITED" : $"{Math.Round(remainingPercent.Value):0}% LEFT";
         var usageText = unlimited
             ? "No monthly limit"
+            : exhausted && !(entitlement is > 0 && remaining is 0)
+                ? "Allowance used up"
             : entitlement is > 0 && remaining is not null
                 ? $"{FormatNumber(remaining.Value)} of {FormatNumber(entitlement.Value)} left"
                 : $"{usedPercent}% used";
@@ -343,16 +365,14 @@ internal sealed class GitHubCopilotUsageClient : IUsageClient
 
     private static DateTimeOffset? ParseUnixTime(JsonElement element, string propertyName)
     {
-        if (!element.TryGetProperty(propertyName, out var value) ||
-            !value.TryGetInt64(out var seconds) ||
-            seconds <= 0)
+        if (GetDouble(element, propertyName) is not { } seconds || seconds <= 0)
         {
             return null;
         }
 
         try
         {
-            return DateTimeOffset.FromUnixTimeSeconds(seconds).ToLocalTime();
+            return DateTimeOffset.FromUnixTimeSeconds((long)seconds).ToLocalTime();
         }
         catch (ArgumentOutOfRangeException)
         {
@@ -668,10 +688,30 @@ internal sealed class GitHubCopilotUsageClient : IUsageClient
         return property.ValueKind == JsonValueKind.String ? property.GetString() : property.ToString();
     }
 
-    private static double? GetDouble(JsonElement element, string propertyName) =>
-        element.TryGetProperty(propertyName, out var property) && property.TryGetDouble(out var value)
-            ? value
-            : null;
+    /// <summary>
+    /// A finite number, also when GitHub sends it as a string. TryGetDouble throws on anything but a
+    /// number, so the kind is checked first: one unexpected value must not fail the whole reading.
+    /// </summary>
+    private static double? GetDouble(JsonElement element, string propertyName)
+    {
+        if (!element.TryGetProperty(propertyName, out var property))
+        {
+            return null;
+        }
+
+        var value = 0d;
+        var parsed = property.ValueKind switch
+        {
+            JsonValueKind.Number => property.TryGetDouble(out value),
+            JsonValueKind.String => double.TryParse(
+                property.GetString(),
+                NumberStyles.Float,
+                CultureInfo.InvariantCulture,
+                out value),
+            _ => false,
+        };
+        return parsed && double.IsFinite(value) ? value : null;
+    }
 
     private static bool GetBoolean(JsonElement element, string propertyName) =>
         element.TryGetProperty(propertyName, out var property) && property.ValueKind == JsonValueKind.True;

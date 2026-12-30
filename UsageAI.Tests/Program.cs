@@ -843,6 +843,79 @@ internal static class Program
         var unusableReset = GitHubCopilotUsageClient.ParseSnapshot(placeholder.RootElement).Metrics.Single();
         Equal(76, unusableReset.UsedPercent);
         Null(unusableReset.DurationMinutes);
+        // A spent allowance reports has_quota false and a remainder below zero; it still leads as
+        // full, while a quota the plan does not include (no allowance) stays out.
+        using var spentDocument = JsonDocument.Parse(
+            """
+            {
+              "quota_snapshots": {
+                "premium_interactions": {
+                  "entitlement": 1500,
+                  "has_quota": false,
+                  "percent_remaining": 0,
+                  "quota_remaining": -0.9,
+                  "remaining": -1,
+                  "token_based_billing": true,
+                  "unlimited": false
+                },
+                "chat": { "entitlement": 0, "has_quota": true, "percent_remaining": 100, "unlimited": true },
+                "completions": { "entitlement": 0, "has_quota": false, "unlimited": false }
+              }
+            }
+            """);
+        var spent = GitHubCopilotUsageClient.ParseSnapshot(spentDocument.RootElement);
+        Equal(2, spent.Metrics.Count);
+        Equal("AI credits", spent.Metrics[0].Name);
+        True(spent.Metrics[0].HasQuota);
+        Equal(100, spent.Metrics[0].UsedPercent);
+        Equal("0% LEFT", spent.Metrics[0].DisplayRemaining);
+        Equal("0 of 1,500 left", spent.Metrics[0].DisplaySecondary.Replace(
+            CultureInfo.CurrentCulture.NumberFormat.NumberGroupSeparator, ",", StringComparison.Ordinal));
+
+        static IReadOnlyList<UsageMetric> Read(string plan, string premium)
+        {
+            using var reply = JsonDocument.Parse(
+                $$"""
+                {
+                  "copilot_plan": "{{plan}}",
+                  "quota_reset_date_utc": "2026-08-01T00:00:00Z",
+                  "quota_snapshots": {
+                    "premium_interactions": {{premium}},
+                    "chat": { "entitlement": "0", "has_quota": false, "unlimited": true }
+                  }
+                }
+                """);
+            return GitHubCopilotUsageClient.ParseSnapshot(reply.RootElement).Metrics;
+        }
+
+        // One unexpected value skips that field or quota, never the whole reading, and numbers may
+        // arrive as strings. An unlimited row stays whatever has_quota says.
+        var unread = Read("individual", """{ "entitlement": null, "has_quota": false }""");
+        Equal("Chat", unread.Single().Name);
+        True(unread[0].IsUnlimited);
+        var text = Read("individual", """{ "entitlement": "300", "has_quota": false, "percent_remaining": "0", "quota_remaining": "-0.9", "quota_reset_at": null }""");
+        Equal(100, text[0].UsedPercent);
+        Equal("0 of 300 left", text[0].DisplaySecondary);
+        Equal(new DateTimeOffset(2026, 8, 1, 0, 0, 0, TimeSpan.Zero), text[0].ResetsAt!.Value.ToUniversalTime());
+        Equal(text[0].ResetsAt, Read("individual", """{ "entitlement": 300, "remaining": 0, "quota_reset_at": 1e15 }""")[0].ResetsAt);
+
+        // has_quota false cuts an organization's seat off whatever is left of it, but a personal
+        // plan keeps the reported percentage; a spent organization pool stops being unlimited.
+        const string partUsed = """{ "entitlement": 300, "has_quota": false, "percent_remaining": 40, "quota_remaining": 120 }""";
+        foreach (var plan in new[] { "business", "Enterprise" })
+        {
+            Equal(100, Read(plan, partUsed)[0].UsedPercent);
+            Equal("Allowance used up", Read(plan, partUsed)[0].DisplaySecondary);
+        }
+
+        Equal(60, Read("individual", partUsed)[0].UsedPercent);
+        Equal("120 of 300 left", Read("individual", partUsed)[0].DisplaySecondary);
+        var pool = Read("business", """{ "entitlement": 0, "has_quota": false, "percent_remaining": 100, "unlimited": true }""");
+        Equal(2, pool.Count);
+        True(pool[0].HasQuota);
+        Equal(100, pool[0].UsedPercent);
+        Equal("Allowance used up", pool[0].DisplaySecondary);
+        True(Read("business", """{ "entitlement": 0, "has_quota": true, "unlimited": true }""")[0].IsUnlimited);
         True(snapshot.Metrics[1].IsUnlimited);
         False(snapshot.Metrics[1].HasQuota);
         Equal(76, snapshot.HighestUsedPercent);

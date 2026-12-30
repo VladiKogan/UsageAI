@@ -13,7 +13,7 @@ import {
   spawnSecure,
   userHome,
 } from "../security";
-import { getBoolean, getNumber, getObject, getString, isObject, parseDate } from "./json";
+import { getBoolean, getObject, getString, isObject, parseDate } from "./json";
 
 /** Signs `gh` in to the one host UsageAI asks it about, in the browser. */
 const gitHubCliLoginArguments = ["auth", "login", "--hostname", "github.com", "--web"] as const;
@@ -261,9 +261,10 @@ export function parseCopilotSnapshot(root: unknown): UsageSnapshot {
   const snapshots = getObject(root, "quota_snapshots");
   const windows: Array<{ readonly order: number; readonly metric: UsageMetric }> = [];
   if (snapshots) {
-    addQuotaWindow(windows, snapshots, "premium_interactions", 0, fallbackReset);
-    addQuotaWindow(windows, snapshots, "chat", 1, fallbackReset);
-    addQuotaWindow(windows, snapshots, "completions", 2, fallbackReset);
+    const managedSeat = ["business", "enterprise"].includes(getString(root, "copilot_plan")?.trim().toLowerCase() ?? "");
+    addQuotaWindow(windows, snapshots, "premium_interactions", 0, fallbackReset, managedSeat);
+    addQuotaWindow(windows, snapshots, "chat", 1, fallbackReset, managedSeat);
+    addQuotaWindow(windows, snapshots, "completions", 2, fallbackReset, managedSeat);
   }
   const metrics = windows
     .sort((left, right) => Number(Boolean(left.metric.isUnlimited)) - Number(Boolean(right.metric.isUnlimited)) || left.order - right.order)
@@ -282,28 +283,52 @@ export function parseCopilotSnapshot(root: unknown): UsageSnapshot {
   };
 }
 
+/** A finite number, also when GitHub sends it as a string. */
+function getQuotaNumber(quota: Record<string, unknown>, key: string): number | undefined {
+  const text = getString(quota, key)?.trim();
+  const value = text ? Number(text) : Number.NaN;
+  return Number.isFinite(value) ? value : undefined;
+}
+
+/** The last second a JavaScript date can hold; anything later throws when it is formatted. */
+const latestDateSeconds = 8_640_000_000_000;
+
 function addQuotaWindow(
   windows: Array<{ readonly order: number; readonly metric: UsageMetric }>,
   snapshots: Record<string, unknown>,
   propertyName: string,
   order: number,
   fallbackReset: string | undefined,
+  managedSeat: boolean,
 ): void {
   const quota = getObject(snapshots, propertyName);
-  if (!quota || quota.has_quota === false) {
+  if (!quota) {
     return;
   }
-  const unlimited = getBoolean(quota, "unlimited");
-  const entitlement = getNumber(quota, "entitlement");
-  const remaining = getNumber(quota, "quota_remaining") ?? getNumber(quota, "remaining");
-  let remainingPercent = getNumber(quota, "percent_remaining");
+  // GitHub also clears has_quota once an allowance is spent, so only a metered quota without an
+  // allowance is one the plan does not include.
+  const entitlement = getQuotaNumber(quota, "entitlement");
+  const reportedUnlimited = getBoolean(quota, "unlimited");
+  const withoutQuota = quota.has_quota === false;
+  if (withoutQuota && !reportedUnlimited && !(entitlement && entitlement > 0)) {
+    return;
+  }
+  // An organization's pooled credits are reported as unlimited until the pool is spent, and an
+  // organization can cut a seat off before its own allowance is. VS Code reads both this way
+  // (isChatQuotaExceeded); on a personal plan the reported percentage still counts.
+  const exhausted = withoutQuota && propertyName === "premium_interactions" && (reportedUnlimited || managedSeat);
+  const unlimited = reportedUnlimited && !exhausted;
+  // The last request can overshoot the allowance and leave a remainder such as -0.9.
+  const reportedRemaining = getQuotaNumber(quota, "quota_remaining") ?? getQuotaNumber(quota, "remaining");
+  const remaining = reportedRemaining === undefined ? undefined : Math.max(0, reportedRemaining);
+  let remainingPercent = getQuotaNumber(quota, "percent_remaining");
   if (remainingPercent === undefined && entitlement && entitlement > 0 && remaining !== undefined) {
     remainingPercent = remaining / entitlement * 100;
   }
-  remainingPercent = Math.max(0, Math.min(100, remainingPercent ?? (unlimited ? 100 : 0)));
+  remainingPercent = exhausted ? 0 : Math.max(0, Math.min(100, remainingPercent ?? (unlimited ? 100 : 0)));
   const usedPercent = clampPercent(100 - remainingPercent);
-  const resetSeconds = getNumber(quota, "quota_reset_at");
-  const resetsAt = resetSeconds && resetSeconds > 0
+  const resetSeconds = getQuotaNumber(quota, "quota_reset_at");
+  const resetsAt = resetSeconds && resetSeconds > 0 && resetSeconds <= latestDateSeconds
     ? new Date(resetSeconds * 1000).toISOString()
     : fallbackReset;
   const durationMinutes = resetsAt ? monthlyWindowMinutes(resetsAt) : undefined;
@@ -312,9 +337,11 @@ function addQuotaWindow(
     : propertyName === "chat" ? "Chat" : propertyName === "completions" ? "Completions" : propertyName;
   const usageText = unlimited
     ? "No monthly limit"
-    : entitlement && entitlement > 0 && remaining !== undefined
-      ? `${formatNumber(remaining)} of ${formatNumber(entitlement)} left`
-      : `${usedPercent}% used`;
+    : exhausted && !(entitlement && entitlement > 0 && remaining === 0)
+      ? "Allowance used up"
+      : entitlement && entitlement > 0 && remaining !== undefined
+        ? `${formatNumber(remaining)} of ${formatNumber(entitlement)} left`
+        : `${usedPercent}% used`;
   windows.push({
     order,
     metric: {

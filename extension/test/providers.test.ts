@@ -186,6 +186,64 @@ test("Copilot retains metered and unlimited quotas", () => {
   }).metrics[0];
   assert.equal(placeholder?.usedPercent, 76);
   assert.equal(placeholder?.durationMinutes, undefined);
+  // A spent allowance reports has_quota false and a remainder below zero; it still leads as full,
+  // while a quota the plan does not include (no allowance) stays out.
+  const spent = parseCopilotSnapshot({
+    quota_snapshots: {
+      premium_interactions: {
+        entitlement: 1500,
+        has_quota: false,
+        percent_remaining: 0,
+        quota_remaining: -0.9,
+        remaining: -1,
+        token_based_billing: true,
+        unlimited: false,
+      },
+      chat: { entitlement: 0, has_quota: true, percent_remaining: 100, unlimited: true },
+      completions: { entitlement: 0, has_quota: false, unlimited: false },
+    },
+  }).metrics;
+  assert.deepEqual(spent.map((metric) => metric.name), ["AI credits", "Chat"]);
+  assert.equal(spent[0]?.usedPercent, 100);
+  assert.equal(spent[0]?.remainingText, "0% LEFT");
+  assert.match(spent[0]?.usageText ?? "", /^0 of 1\D?500 left$/u);
+});
+
+test("Copilot reads has_quota false by plan and survives unexpected values", () => {
+  const read = (plan: string, premium: Record<string, unknown>) => parseCopilotSnapshot({
+    copilot_plan: plan,
+    quota_reset_date_utc: "2026-08-01T00:00:00Z",
+    quota_snapshots: {
+      premium_interactions: premium,
+      chat: { entitlement: "0", has_quota: false, unlimited: true },
+    },
+  }).metrics;
+
+  // One unexpected value skips that field or quota, never the whole reading, and numbers may
+  // arrive as strings. An unlimited row stays whatever has_quota says.
+  const unread = read("individual", { entitlement: null, has_quota: false });
+  assert.deepEqual(unread.map((metric) => [metric.name, metric.isUnlimited]), [["Chat", true]]);
+  const text = read("individual", { entitlement: "300", has_quota: false, percent_remaining: "0", quota_remaining: "-0.9", quota_reset_at: null })[0];
+  assert.equal(text?.usedPercent, 100);
+  assert.equal(text?.usageText, "0 of 300 left");
+  assert.equal(text?.resetsAt, "2026-08-01T00:00:00.000Z");
+  assert.equal(read("individual", { entitlement: 300, remaining: 0, quota_reset_at: 1e15 })[0]?.resetsAt, text?.resetsAt);
+
+  // has_quota false cuts an organization's seat off whatever is left of it, but a personal plan
+  // keeps the reported percentage; a spent organization pool stops being unlimited.
+  const partUsed = { entitlement: 300, has_quota: false, percent_remaining: 40, quota_remaining: 120 };
+  for (const plan of ["business", "Enterprise"]) {
+    assert.equal(read(plan, partUsed)[0]?.usedPercent, 100);
+    assert.equal(read(plan, partUsed)[0]?.usageText, "Allowance used up");
+  }
+  assert.equal(read("individual", partUsed)[0]?.usedPercent, 60);
+  assert.equal(read("individual", partUsed)[0]?.usageText, "120 of 300 left");
+  const pool = read("business", { entitlement: 0, has_quota: false, percent_remaining: 100, unlimited: true });
+  assert.equal(pool.length, 2);
+  assert.equal(pool[0]?.isUnlimited, false);
+  assert.equal(pool[0]?.usedPercent, 100);
+  assert.equal(pool[0]?.usageText, "Allowance used up");
+  assert.equal(read("business", { entitlement: 0, has_quota: true, unlimited: true })[0]?.isUnlimited, true);
 });
 
 test("Copilot names an individual plan from its SKU", () => {
